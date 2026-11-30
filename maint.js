@@ -52,11 +52,13 @@ function create(ctx) {
   const list = () => (typeof ctx.agents === 'function' ? ctx.agents() : ctx.agents) || [];
   const maintained = (m) => (m && Array.isArray(m.maintains) ? m.maintains.map((id) => ctx.agentById(id)).filter(Boolean) : []);
   // 它可以提案修改的檔案：負責成員的 .md、那些成員用到的資料表設定檔
+  // 資料表屬於成員：先找成員自己的（data/members/<id>/sources），沒有才看舊版共用位置
+  const srcFile = (a, n) => (ctx.sourceFile ? ctx.sourceFile(a, n) : path.join(ctx.SOURCE_DIR, n + '.md'));
   function allowedFiles(m) {
     const files = new Map();
     for (const a of maintained(m)) {
       if (a.configMd) files.set(a.configMd, { kind: 'agent', target: a, path: path.join(ctx.AGENT_MD_DIR, a.configMd) });
-      for (const n of a.dataSources || []) files.set('資料表/' + n + '.md', { kind: 'source', target: a, name: n, path: path.join(ctx.SOURCE_DIR, n + '.md') });
+      for (const n of a.dataSources || []) files.set('資料表/' + n + '.md', { kind: 'source', target: a, name: n, path: srcFile(a, n) });
     }
     return files;
   }
@@ -70,7 +72,7 @@ function create(ctx) {
       out.push('', '=== 你負責的成員：' + a.name + '（' + (a.role || a.engine) + '；引擎 ' + a.engine + (a.model ? ' ' + a.model : '') + '）===');
       const md = a.configMd ? readOr(path.join(ctx.AGENT_MD_DIR, a.configMd)) : '';
       out.push(a.configMd ? '【設定檔：' + a.configMd + '】（要改就提出修改提案，檔案=' + a.configMd + '）\n```\n' + md.trim() + '\n```' : '（這位成員還沒有設定檔，不能提案修改；請管理者在它的設定按「📄 把行為設定集中到一份 .md」）');
-      for (const n of a.dataSources || []) { const t = readOr(path.join(ctx.SOURCE_DIR, n + '.md')); out.push('【資料表設定檔：' + n + '】（檔案=資料表/' + n + '.md）' + (t ? '\n```\n' + t.trim() + '\n```' : '（還沒有設定檔）')); }
+      for (const n of a.dataSources || []) { const t = readOr(srcFile(a, n)); out.push('【資料表設定檔：' + n + '】（檔案=資料表/' + n + '.md）' + (t ? '\n```\n' + t.trim() + '\n```' : '（還沒有設定檔）')); }
       const fb = (ctx.recentFeedback(50) || []).filter((f) => f.agent === a.id).slice(-10);
       const ST = { open: '未處理', doing: '處理中', done: '已解決' };
       out.push('【錯誤回報（最近 ' + fb.length + ' 則；狀態由管理者標記，已解決的不用再處理）】', ...(fb.length ? fb.map((f) => '- #' + f.id + '［' + (ST[f.status] || '未處理') + (f.note ? '：' + short(f.note, 80) : '') + '］' + new Date(f.ts).toLocaleString('zh-TW', { hour12: false }) + '｜' + f.via + '｜' + short(f.who, 20) + '：' + short(f.text, 200) + (f.lastReply ? '\n  當時 bot 上一則回覆：' + short(f.lastReply, 800) : '')) : ['- 沒有']));

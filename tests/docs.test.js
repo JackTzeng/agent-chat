@@ -152,7 +152,8 @@ test('伺服器：網頁對話附上文件段落、稽核紀錄、API', { timeou
   fs.writeFileSync(path.join(dir, 'agents.json'), JSON.stringify({
     teams: [{ id: 'main', name: '開發組', icon: '🛠', workflow: '1. 隨便', cwd: './workspace' }], harness: { headerRefresh: 0 },
     agents: [{ id: 'asst', name: '助理', role: '查法規', engine: 'claude', permissionMode: 'plan', cwd: './workspace/asst', standalone: true,
-      persona: 'ASSIST-PERSONA\n\n## 文件資料夾：USP\n章節號: USP_{n}_\nRULE-TEXT 以內網正式版為準' }],
+      persona: 'ASSIST-PERSONA\n\n## 文件資料夾：USP\n章節號: USP_{n}_\nRULE-TEXT 以內網正式版為準' },
+      { id: 'coder', name: '寫程式的', role: 'x', engine: 'claude', permissionMode: 'plan', cwd: './workspace/coder', standalone: true, persona: 'CODER' }],
   }));
   const MOCK = `#!/usr/bin/env node
 const fs = require('fs'); let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
@@ -214,6 +215,24 @@ const fs = require('fs'); let inp = ''; process.stdin.on('data', (d) => (inp += 
   assert.equal(cap.name, '助理'); assert.ok(cap.data.some((d) => /文件資料夾：USP/.test(d.name)));
   assert.ok(cap.actions.some((x) => x.key === 'schedule' && x.told === x.runs));
   assert.match(prompt, /【排程建議】/, '網頁對話會告訴它可以寫排程建議');
+  // 👤 v3.48：資料表、文件資料夾屬於成員——存在 data/members/<id>/，存了就用；別的成員看不到
+  await J('/api/docs/form?agent=asst', 'PUT', { name: '藥典', form: { path: lib.top, rules: '- MEMBER-RULE' } });
+  assert.ok(fs.existsSync(path.join(dir, 'data', 'members', 'asst', 'docs', '藥典.md')));
+  assert.ok((await J('/api/config')).agents.find((a) => a.id === 'asst').docFolders.includes('藥典'), '存了就自動用');
+  assert.deepEqual((await J('/api/docs?agent=asst')).docs.map((d) => d.name), ['藥典']);
+  assert.deepEqual((await J('/api/docs?agent=coder')).docs, [], '別的成員看不到');
+  await J('/api/sources/form?agent=asst', 'PUT', { name: '儀器', form: { url: 'https://docs.google.com/spreadsheets/d/EQUIP1234567890abcdef/edit', rules: '附上時機: 儀器' } });
+  assert.ok(fs.existsSync(path.join(dir, 'data', 'members', 'asst', 'sources', '儀器.md')));
+  assert.deepEqual((await J('/api/sources?agent=asst')).sources.map((x) => x.name), ['儀器']);
+  assert.deepEqual((await J('/api/sources?agent=coder')).sources, []);
+  const cfgAsst = (await J('/api/config')).agents.find((a) => a.id === 'asst');
+  await J('/api/agents/asst', 'PUT', { ...cfgAsst, dataSources: undefined, docFolders: undefined, persona: cfgAsst.persona + ' ' });
+  assert.ok((await J('/api/config')).agents.find((a) => a.id === 'asst').dataSources.includes('儀器'), '成員設定表單沒送清單時不會被清掉');
+  const capA = (await J('/api/capabilities?agent=asst')).report;
+  assert.ok(capA.data.some((d) => d.name === '📚 文件資料夾：藥典'));
+  await J('/api/sources/' + encodeURIComponent('儀器') + '?agent=asst', 'DELETE');
+  assert.ok(!((await J('/api/config')).agents.find((a) => a.id === 'asst').dataSources || []).includes('儀器'), '刪了就不用');
+  await J('/api/docs/' + encodeURIComponent('藥典') + '?agent=asst', 'DELETE');
   // 刪除：成員的勾選一起拿掉
   await J('/api/docs/USP', 'DELETE');
   assert.equal((await J('/api/config')).agents.find((a) => a.id === 'asst').docFolders, undefined);
@@ -242,9 +261,11 @@ test('遷移（v3.45）：成員人設裡的規則段落搬到資料表／文件
   assert.ok(cfg.rulesToTableMigrated, stderr);
   const p = (id) => cfg.agents.find((a) => a.id === id).persona;
   assert.equal(p('a1'), '人設一\n\n## 其他\n保留一'); assert.equal(p('a2'), '人設二'); assert.match(p('a3'), /## 資料表：表A\n附上時機: 儀器\n- RULE-TWO/, '規則不一樣的留著');
-  const tbl = fs.readFileSync(path.join(dir, 'data', 'sources', '表A.md'), 'utf8');
+  // v3.48：再複製給每位用它的成員（各自一份，之後各改各的）
+  for (const id of ['a1', 'a2', 'a3']) assert.ok(fs.existsSync(path.join(dir, 'data', 'members', id, 'sources', '表A.md')), id + ' 有自己的一份');
+  const tbl = fs.readFileSync(path.join(dir, 'data', 'members', 'a1', 'sources', '表A.md'), 'utf8');
   assert.match(tbl, /---\n整理: 到期｜日期欄=H｜範圍=7天\n附上時機: 儀器\n- RULE-ONE\n?$/);
-  assert.match(fs.readFileSync(path.join(dir, 'data', 'docs', 'D.md'), 'utf8'), /路徑: D:\\法規\n\n副檔名: html\n- DOC-RULE/);
+  assert.match(fs.readFileSync(path.join(dir, 'data', 'members', 'a1', 'docs', 'D.md'), 'utf8'), /路徑: D:\\法規\n\n副檔名: html\n- DOC-RULE/);
   assert.ok(fs.readdirSync(path.join(dir, 'data', 'sources', '.backup')).length >= 1, '改前有備份');
 });
 

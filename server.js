@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.47.0';
+const VERSION = '3.48.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -607,8 +607,8 @@ const headerRefresh = () => { const n = Number(harness.cfg().headerRefresh); ret
 const HEADER_SAME = '【說明沒有變動】你的身分、團隊成員、交接規則、守則與記憶，都和這段對話開頭給你的那一份完全相同，請照那一份做。';
 function capabilityReport(a) {
   const own = todoLib.parseSourceSections(a.persona).rules, ownDocs = docsLib.parseDocSections(a.persona);
-  const sources = (a.dataSources || []).map((n) => { const t = sourceProfileText(n), pr = t && todoLib.parseSourceProfile(t.text), o = own.get(n); return { name: n, exists: !!t, hasRules: todoLib.hasRules(pr), own: !!o, keywords: (o || pr || {}).keywords }; });
-  const docs = (a.docFolders || []).map((n) => { const f = docBook.form(n), r = docBook.ruleFor(a, n); return { name: n, exists: !!f, status: f ? docBook.status(n) : null, hasRules: !!(f && String(f.rules || '').trim()), own: ownDocs.has(n), keywords: r.keywords }; });
+  const sources = (a.dataSources || []).map((n) => { const t = sourceProfileText(n, a.id), pr = t && todoLib.parseSourceProfile(t.text), o = own.get(n); return { name: n, exists: !!t, hasRules: todoLib.hasRules(pr), own: !!o, keywords: (o || pr || {}).keywords }; });
+  const docs = (a.docFolders || []).map((n) => { const bk = docBookFor(a, n), f = bk.form(n), r = bk.ruleFor(a, n); return { name: n, exists: !!f, status: f ? bk.status(n) : null, hasRules: !!(f && String(f.rules || '').trim()), own: ownDocs.has(n), keywords: r.keywords }; });
   const perm = a.engine === 'claude' ? '權限模式 ' + (a.permissionMode || 'auto') + ((a.allowedTools || []).length ? '，允許工具 ' + a.allowedTools.length + ' 項' : '')
     : a.engine === 'codex' ? '沙箱 ' + (a.sandbox || 'workspace-write') : a.engine === 'agy' ? '存取等級 ' + agy.access(a) : '';
   const cs = cliStatus.snapshot(), mm = (cs.members || []).find((m) => m.id === a.id), sk = (skills.snapshot().members || []).find((m) => m.id === a.id);
@@ -2199,16 +2199,6 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/todo' && req.method === 'PUT') { try { return send(res, 200, todoBook.update(await readBody(req))); } catch (e) { return send(res, e.status || 400, { error: e.message }); } }
     // 📊 唯讀資料表：列出「設定」分頁登記的表，每份實際讀一次（看得到幾筆、哪幾欄是到期日）
     // 📊 資料表管理頁：所有資料表（設定檔）＋誰在用
-    if (p === '/api/sources' && req.method === 'GET') {
-      let files = []; try { files = fs.readdirSync(SOURCE_DIR).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)); } catch {}
-      const names = [...new Set([...files, ...CONFIG.agents.flatMap((a) => a.dataSources || [])])].filter(validSourceName).sort();
-      const sources = names.map((n) => { const t = sourceProfileText(n), pr = t && todoLib.parseSourceProfile(t.text);
-        return { name: n, exists: !!t, custom: !!(t && t.custom), form: todoLib.formFromProfile(pr), hasRules: todoLib.hasRules(pr),
-          usedBy: CONFIG.agents.filter((a) => (a.dataSources || []).includes(n)).map((a) => ({ id: a.id, name: a.name, ownRules: todoLib.parseSourceSections(a.persona).rules.has(n) })) }; });
-      // 判讀規則的範例（插入成員人設用）：templates/rules/*.md
-      const ruleExamples = {}; try { for (const f of fs.readdirSync(path.join(ROOT, 'templates', 'rules')).filter((x) => x.endsWith('.md')).sort()) ruleExamples[f.slice(0, -3)] = fs.readFileSync(path.join(ROOT, 'templates', 'rules', f), 'utf8').replace(/^<!--[\s\S]*?-->\s*/, '').trim(); } catch {}
-      return send(res, 200, { sources, ruleExamples, todoConfigured: todoBook.configured() });
-    }
     // 試讀：照表單填的網址、分頁讀一次，回傳實際抓到的分頁名稱、欄位標題、範例（不存任何東西）
     if (p === '/api/sources/peek' && req.method === 'POST') {
       const b = await readBody(req);
@@ -2216,74 +2206,118 @@ const server = http.createServer(async (req, res) => {
       try { return send(res, 200, await todoBook.peek({ url: String(b.url || '').trim(), tabs: String(b.tabs || ''), headerRow: parseInt(b.headerRow, 10) || 0 })); }
       catch (e) { return send(res, 400, { error: e.message }); }
     }
-    // 用表單存：產生 .md（舊版自動備份）；改名時一併更新用到它的成員
-    if (p === '/api/sources/form' && req.method === 'PUT') {
-      const b = await readBody(req), name = String(b.name || '').trim(), oldName = String(b.oldName || '').trim();
-      if (!validSourceName(name)) return send(res, 400, { error: '名稱不對（1～20 字，不能有 \\ / : * ? " < > | .）' });
-      const text = todoLib.renderSourceMd(b.form || {});
-      if (!todoLib.parseSourceProfile(text)) return send(res, 400, { error: '至少要填「網址」' });
-      fs.mkdirSync(SOURCE_DIR, { recursive: true });
-      const f = path.join(SOURCE_DIR, name + '.md');
-      if (oldName && oldName !== name) {
-        if (fs.existsSync(f)) return send(res, 400, { error: '已經有一份叫「' + name + '」的資料表' });
-        const of = path.join(SOURCE_DIR, oldName + '.md'); if (validSourceName(oldName) && fs.existsSync(of)) { backupAgentMd(of); fs.unlinkSync(of); }
-        const esc = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), secRe = new RegExp('^(##\\s*資料表[:：]\\s*)' + esc + '\\s*$', 'm');
-        for (const a of CONFIG.agents) if ((a.dataSources || []).includes(oldName)) { a.dataSources = a.dataSources.map((x) => (x === oldName ? name : x)); a.persona = String(a.persona || '').replace(secRe, '$1' + name); if (a.configMd) writeAgentMd(a); }
-        saveConfig(); reloadAgents(); agentsChanged();
-      } else backupAgentMd(f);
-      fs.writeFileSync(f, text); todoBook.drop();
-      return send(res, 200, { ok: true, name, text });
-    }
-    if ((m0 = p.match(/^\/api\/sources\/([^/]+)$/)) && req.method === 'DELETE') {
-      const name = decodeURIComponent(m0[1]); if (!validSourceName(name)) return send(res, 400, { error: '名稱不對' });
-      const f = path.join(SOURCE_DIR, name + '.md'); if (fs.existsSync(f)) { backupAgentMd(f); fs.unlinkSync(f); }
-      for (const a of CONFIG.agents) if ((a.dataSources || []).includes(name)) { a.dataSources = a.dataSources.filter((x) => x !== name); if (!a.dataSources.length) delete a.dataSources; if (a.configMd) writeAgentMd(a); }
-      saveConfig(); reloadAgents(); agentsChanged(); todoBook.drop();
-      return send(res, 200, { ok: true });
-    }
-    // 📚 文件資料夾：設定只有路徑；判讀規則在成員人設「## 文件資料夾：名稱」
-    if (p === '/api/docs' && req.method === 'GET') {
-      const names = [...new Set([...docBook.names(), ...CONFIG.agents.flatMap((a) => a.docFolders || [])])].filter(docsLib.validName).sort();
-      const docs = names.map((n) => ({ name: n, form: docBook.form(n), status: docBook.status(n),
-        usedBy: CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)).map((a) => ({ id: a.id, name: a.name, ownRules: docsLib.parseDocSections(a.persona).has(n) })), hasRules: !!String((docBook.form(n) || {}).rules || '').trim() }));
-      return send(res, 200, { docs, allowedRoots: docBook.allowedRoots(), supported: docsLib.SUPPORTED });
-    }
-    if (p === '/api/docs/form' && req.method === 'PUT') {
-      try {
-        const b = await readBody(req), oldName = String(b.oldName || '').trim();
-        const name = docBook.save(b.name, oldName, { path: String((b.form || {}).path || '').slice(0, 500), rules: String((b.form || {}).rules || '').slice(0, 20000) });
+    // 📊 資料表：?agent=成員 → 這位成員自己的（data/members/<id>/sources）；沒帶 agent＝舊版共用位置（相容）
+    if (p === '/api/sources' || p === '/api/sources/form' || /^\/api\/sources\/[^/]+$/.test(p) && p !== '/api/sources/peek' && p !== '/api/sources/profile') {
+      const scope = url.searchParams.get('agent') ? agentById(url.searchParams.get('agent')) : null;
+      if (url.searchParams.get('agent') && !scope) return send(res, 404, { error: '找不到這位成員' });
+      const cfgA = scope ? CONFIG.agents.find((a) => a.id === scope.id) : null, dir = srcDirOf(scope && scope.id);
+      const setUse = (oldName, name) => {
+        if (!cfgA) return;
+        let l = (cfgA.dataSources || []).filter((x) => x !== oldName && x !== name);
+        if (name) l.push(name);
+        if (l.length) cfgA.dataSources = l; else delete cfgA.dataSources;
+        if (oldName && name && oldName !== name) cfgA.persona = String(cfgA.persona || '').replace(new RegExp('^(##\\s*資料表[:：]\\s*)' + oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'm'), '$1' + name);
+        if (cfgA.configMd) writeAgentMd(cfgA); saveConfig(); reloadAgents(); agentsChanged();
+      };
+      if (p === '/api/sources' && req.method === 'GET') {
+        let files = []; try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)); } catch {}
+        const names = scope ? [...new Set([...files, ...(cfgA.dataSources || [])])].filter(validSourceName).sort()
+          : [...new Set([...files, ...CONFIG.agents.flatMap((a) => a.dataSources || [])])].filter(validSourceName).sort();
+        const sources = names.map((n) => { const t = sourceProfileText(n, scope && scope.id), pr = t && todoLib.parseSourceProfile(t.text);
+          return { name: n, exists: !!t, custom: !!(t && t.custom), form: todoLib.formFromProfile(pr), hasRules: todoLib.hasRules(pr), ownRules: scope ? todoLib.parseSourceSections(cfgA.persona).rules.has(n) : false,
+            usedBy: CONFIG.agents.filter((a) => (a.dataSources || []).includes(n) && (!scope || a.id === scope.id)).map((a) => ({ id: a.id, name: a.name, ownRules: todoLib.parseSourceSections(a.persona).rules.has(n) })) }; });
+      const ruleExamples = {}; try { for (const f of fs.readdirSync(path.join(ROOT, 'templates', 'rules')).filter((x) => x.endsWith('.md')).sort()) ruleExamples[f.slice(0, -3)] = fs.readFileSync(path.join(ROOT, 'templates', 'rules', f), 'utf8').replace(/^<!--[\s\S]*?-->\s*/, '').trim(); } catch {}
+        return send(res, 200, { sources, agent: scope ? { id: scope.id, name: scope.name } : null, ruleExamples, todoConfigured: todoBook.configured() });
+      }
+      // 用表單存：產生 .md（舊版自動備份）；成員自己的表：存了就用
+      if (p === '/api/sources/form' && req.method === 'PUT') {
+        const b = await readBody(req), name = String(b.name || '').trim(), oldName = String(b.oldName || '').trim();
+        if (!validSourceName(name)) return send(res, 400, { error: '名稱不對（1～20 字，不能有 \\ / : * ? " < > | .）' });
+        const text = todoLib.renderSourceMd(b.form || {});
+        if (!todoLib.parseSourceProfile(text)) return send(res, 400, { error: '至少要填「網址」' });
+        fs.mkdirSync(dir, { recursive: true });
+        const f = path.join(dir, name + '.md');
         if (oldName && oldName !== name) {
-          for (const a of CONFIG.agents) if ((a.docFolders || []).includes(oldName)) { a.docFolders = a.docFolders.map((x) => (x === oldName ? name : x)); a.persona = String(a.persona || '').replace(new RegExp('^(##\\s*文件資料夾[:：]\\s*)' + oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'gm'), '$1' + name); writeAgentMd(a); }
-          saveConfig(); reloadAgents(); agentsChanged();
-        }
-        docBook.scan(name, { force: true, reason: '儲存了設定' }).catch(() => {});
-        return send(res, 200, { ok: true, name });
-      } catch (e) { return send(res, 400, { error: e.message }); }
-    }
-    if (p === '/api/docs/test' && req.method === 'POST') {
-      try { return send(res, 200, await docBook.test({ path: String(((await readBody(req)).form || {}).path || '') })); }
-      catch (e) { return send(res, 400, { error: e.message }); }
-    }
-    if (p === '/api/docs/search' && req.method === 'POST') {
-      try {
-        const b = await readBody(req), name = String(b.name || ''), agent = b.agentId ? agentById(String(b.agentId)) : null;
-        const rule = agent ? docBook.ruleFor(agent, name) : docBook.tableRule(name);
-        const r = await docBook.search(name, String(b.q || '').slice(0, 300), rule, { waitMs: 30000 });
-        return send(res, 200, { ...r, hits: r.hits.map((h) => ({ rel: h.rel, score: Math.round(h.s * 10) / 10, text: h.t.slice(0, rule.chars || docsLib.DEFAULTS.chars) })) });
-      } catch (e) { return send(res, 400, { error: e.message }); }
-    }
-    if ((m0 = p.match(/^\/api\/docs\/([^/]+)\/rebuild$/)) && req.method === 'POST') {
-      const name = decodeURIComponent(m0[1]);
-      try { return send(res, 200, await docBook.scan(name, { force: true, reason: '你按了重建索引' })); } catch (e) { return send(res, 400, { error: e.message }); }
-    }
-    if ((m0 = p.match(/^\/api\/docs\/([^/]+)$/)) && req.method === 'DELETE') {
-      const name = decodeURIComponent(m0[1]);
-      try {
-        docBook.remove(name);
-        for (const a of CONFIG.agents) if ((a.docFolders || []).includes(name)) { a.docFolders = a.docFolders.filter((x) => x !== name); if (!a.docFolders.length) delete a.docFolders; writeAgentMd(a); }
-        saveConfig(); reloadAgents(); agentsChanged();
+          if (fs.existsSync(f)) return send(res, 400, { error: '已經有一份叫「' + name + '」的資料表' });
+          const of = path.join(dir, oldName + '.md'); if (validSourceName(oldName) && fs.existsSync(of)) { backupAgentMd(of); fs.unlinkSync(of); }
+          if (!scope) {
+            const esc = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), secRe = new RegExp('^(##\\s*資料表[:：]\\s*)' + esc + '\\s*$', 'm');
+            for (const a of CONFIG.agents) if ((a.dataSources || []).includes(oldName)) { a.dataSources = a.dataSources.map((x) => (x === oldName ? name : x)); a.persona = String(a.persona || '').replace(secRe, '$1' + name); if (a.configMd) writeAgentMd(a); }
+            saveConfig(); reloadAgents(); agentsChanged();
+          }
+        } else backupAgentMd(f);
+        fs.writeFileSync(f, text); todoBook.drop();
+        if (scope) setUse(oldName, name);
+        return send(res, 200, { ok: true, name, text });
+      }
+      if ((m0 = p.match(/^\/api\/sources\/([^/]+)$/)) && req.method === 'DELETE') {
+        const name = decodeURIComponent(m0[1]); if (!validSourceName(name)) return send(res, 400, { error: '名稱不對' });
+        const f = path.join(dir, name + '.md'); if (fs.existsSync(f)) { backupAgentMd(f); fs.unlinkSync(f); }
+        if (scope) setUse(name, '');
+        else { for (const a of CONFIG.agents) if ((a.dataSources || []).includes(name)) { a.dataSources = a.dataSources.filter((x) => x !== name); if (!a.dataSources.length) delete a.dataSources; if (a.configMd) writeAgentMd(a); } saveConfig(); reloadAgents(); agentsChanged(); }
+        todoBook.drop();
         return send(res, 200, { ok: true });
-      } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+    }
+    // 📚 文件資料夾：?agent=成員 → 這位成員自己的（data/members/<id>/docs）；沒帶 agent＝舊版共用位置（相容）
+    if (p.startsWith('/api/docs')) {
+      const scope = url.searchParams.get('agent') ? agentById(url.searchParams.get('agent')) : null;
+      if (url.searchParams.get('agent') && !scope) return send(res, 404, { error: '找不到這位成員' });
+      const bk = scope ? docBookOf(scope.id) : docBook;
+      const cfgA = scope ? CONFIG.agents.find((a) => a.id === scope.id) : null;
+      const setUse = (oldName, name) => { // 成員自己的資料夾：存了就用、刪了就不用（不用另外勾選）
+        if (!cfgA) return;
+        let l = (cfgA.docFolders || []).filter((x) => x !== oldName && x !== name);
+        if (name) l.push(name);
+        if (l.length) cfgA.docFolders = l; else delete cfgA.docFolders;
+        if (oldName && name && oldName !== name) cfgA.persona = String(cfgA.persona || '').replace(new RegExp('^(##\\s*文件資料夾[:：]\\s*)' + oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'gm'), '$1' + name);
+        writeAgentMd(cfgA); saveConfig(); reloadAgents(); agentsChanged();
+      };
+      if (p === '/api/docs' && req.method === 'GET') {
+        const names = scope ? [...new Set([...bk.names(), ...(cfgA.docFolders || []).filter((n) => bk.form(n))])].sort()
+          : [...new Set([...docBook.names(), ...CONFIG.agents.flatMap((a) => a.docFolders || [])])].filter(docsLib.validName).sort();
+        const docs = names.map((n) => ({ name: n, form: bk.form(n), status: bk.status(n), hasRules: !!String((bk.form(n) || {}).rules || '').trim(),
+          ownRules: scope ? docsLib.parseDocSections(cfgA.persona).has(n) : false,
+          usedBy: CONFIG.agents.filter((a) => (a.docFolders || []).includes(n) && (!scope || a.id === scope.id)).map((a) => ({ id: a.id, name: a.name, ownRules: docsLib.parseDocSections(a.persona).has(n) })) }));
+        return send(res, 200, { docs, agent: scope ? { id: scope.id, name: scope.name } : null, allowedRoots: bk.allowedRoots(), supported: docsLib.SUPPORTED });
+      }
+      if (p === '/api/docs/form' && req.method === 'PUT') {
+        try {
+          const b = await readBody(req), oldName = String(b.oldName || '').trim();
+          const name = bk.save(b.name, oldName, { path: String((b.form || {}).path || '').slice(0, 500), rules: String((b.form || {}).rules || '').slice(0, 20000) });
+          if (scope) setUse(oldName, name);
+          else if (oldName && oldName !== name) {
+            for (const a of CONFIG.agents) if ((a.docFolders || []).includes(oldName)) { a.docFolders = a.docFolders.map((x) => (x === oldName ? name : x)); a.persona = String(a.persona || '').replace(new RegExp('^(##\\s*文件資料夾[:：]\\s*)' + oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'gm'), '$1' + name); writeAgentMd(a); }
+            saveConfig(); reloadAgents(); agentsChanged();
+          }
+          bk.scan(name, { force: true, reason: '儲存了設定' }).catch(() => {});
+          return send(res, 200, { ok: true, name });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if (p === '/api/docs/test' && req.method === 'POST') {
+        try { return send(res, 200, await bk.test({ path: String(((await readBody(req)).form || {}).path || '') })); }
+        catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if (p === '/api/docs/search' && req.method === 'POST') {
+        try {
+          const b = await readBody(req), name = String(b.name || ''), agent = scope || (b.agentId ? agentById(String(b.agentId)) : null);
+          const rule = agent ? bk.ruleFor(agent, name) : bk.tableRule(name);
+          const r = await bk.search(name, String(b.q || '').slice(0, 300), rule, { waitMs: 30000 });
+          return send(res, 200, { ...r, hits: r.hits.map((h) => ({ rel: h.rel, score: Math.round(h.s * 10) / 10, text: h.t.slice(0, rule.chars || docsLib.DEFAULTS.chars) })) });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if ((m0 = p.match(/^\/api\/docs\/([^/]+)\/rebuild$/)) && req.method === 'POST') {
+        try { return send(res, 200, await bk.scan(decodeURIComponent(m0[1]), { force: true, reason: '你按了重建索引' })); } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if ((m0 = p.match(/^\/api\/docs\/([^/]+)$/)) && req.method === 'DELETE') {
+        const name = decodeURIComponent(m0[1]);
+        try {
+          bk.remove(name);
+          if (scope) setUse(name, '');
+          else { for (const a of CONFIG.agents) if ((a.docFolders || []).includes(name)) { a.docFolders = a.docFolders.filter((x) => x !== name); if (!a.docFolders.length) delete a.docFolders; writeAgentMd(a); } saveConfig(); reloadAgents(); agentsChanged(); }
+          return send(res, 200, { ok: true });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
     }
     if (p === '/api/sources/profile' && req.method === 'GET') {
       const name = String(url.searchParams.get('name') || '').trim();
@@ -2307,25 +2341,29 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/todo/sources' && req.method === 'POST') {
       try {
-        todoBook.drop(); const list = await todoBook.sources().catch(() => []), out = [];
+        const scope = url.searchParams.get('agent') ? agentById(url.searchParams.get('agent')) : null, sid = scope && scope.id; // 只檢查這位成員自己的表
+        todoBook.drop(); const list = scope ? [] : await todoBook.sources().catch(() => []), out = [];
         // 設定檔裡寫了網址的表也算（不用在待辦 Sheet 的「設定」分頁登記）
-        let files = []; try { files = fs.readdirSync(SOURCE_DIR).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)); } catch {}
+        let files = []; try { files = fs.readdirSync(srcDirOf(sid)).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)); } catch {}
         // 成員設定裡填了、但還讀不到的表也列出來，說清楚卡在哪一步
-        const wanted = [...new Set([...files, ...AGENTS.flatMap((a) => a.dataSources || [])])];
+        const wanted = [...new Set([...files, ...(scope ? scope.dataSources || [] : AGENTS.flatMap((a) => a.dataSources || []))])];
         for (const n of wanted) {
           if (list.some((x) => x.name === n)) continue;
-          const t = sourceProfileText(n), pr = t && todoLib.parseSourceProfile(t.text);
+          const t = sourceProfileText(n, sid), pr = t && todoLib.parseSourceProfile(t.text);
           if (pr && pr.url) list.push({ name: n });
           else out.push({ name: n, ok: false, error: !t ? '還沒有設定檔：到成員設定打開「✏️ 設定檔」，寫上網址與分頁後按「儲存設定檔」'
             : pr && pr.urlRaw ? '設定檔裡的「網址:」看不懂（現在是「' + String(pr.urlRaw).slice(0, 60) + '」）。請貼儀器清單在瀏覽器上方的完整網址，要像 https://docs.google.com/spreadsheets/d/一長串英數字/edit'
             : '設定檔裡沒有「網址:」這一行（要寫在最上面兩條 --- 之間）' });
         }
+        // 沒指定成員（📋 待辦清單視窗）：各成員自己的表也一起檢查，標上是誰的
+        if (!scope) for (const a of AGENTS) for (const n of memberSourceNames(a.id)) list.push({ name: n, agent: a });
         for (const s of list) {
-          try { const d = await todoBook.readSource(s.name), tabs = d.tabs || [{ sheet: d.sheet, rows: d.rows }];
-            const pt = sourceProfileText(s.name), pr = pt && todoLib.parseSourceProfile(pt.text);
+          const who = s.agent || scope, label = s.agent ? s.agent.name + '／' + s.name : s.name;
+          try { const d = await todoBook.readSource(s.name, who), tabs = d.tabs || [{ sheet: d.sheet, rows: d.rows }];
+            const pt = sourceProfileText(s.name, who && who.id), pr = pt && todoLib.parseSourceProfile(pt.text);
             const profDue = pr && pr.due ? pr.due + (/^[A-Z]{1,2}$/.test(pr.due) && d.headers ? '（' + (d.headers[[...pr.due].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1] || '這一欄是空的') + '）' : '') : '';
-            out.push({ name: s.name, ok: true, profileDue: profDue, rows: tabs.reduce((n, t) => n + t.rows.length, 0), headers: d.headers, sheet: tabs.map((t) => t.sheet + ' ' + t.rows.length + ' 筆').join('、'), dueCols: d.headers.filter((h) => /(到期|期限|效期|有效|下次|due|expir|next)/i.test(h)) }); }
-          catch (e) { out.push({ name: s.name, ok: false, error: e.message }); }
+            out.push({ name: label, ok: true, profileDue: profDue, rows: tabs.reduce((n, t) => n + t.rows.length, 0), headers: d.headers, sheet: tabs.map((t) => t.sheet + ' ' + t.rows.length + ' 筆').join('、'), dueCols: d.headers.filter((h) => /(到期|期限|效期|有效|下次|due|expir|next)/i.test(h)) }); }
+          catch (e) { out.push({ name: label, ok: false, error: e.message }); }
         }
         return send(res, 200, { sources: out });
       } catch (e) { return send(res, 400, { error: e.message }); }
@@ -2596,6 +2634,9 @@ const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         let a;
         try { a = cleanAgent(body, m0[1]); } catch (e) { return send(res, 400, { error: e.message }); }
+        { const old = CONFIG.agents.find((x) => x.id === m0[1]) || {}; // 資料表、文件資料夾屬於成員，在自己的區塊新增／刪除；表單沒送就保留
+          if (body.dataSources === undefined && (old.dataSources || []).length) a.dataSources = old.dataSources;
+          if (body.docFolders === undefined && (old.docFolders || []).length) a.docFolders = old.docFolders; }
         const old = CONFIG.agents[idx];
         if (old.team && (a.standalone || a.team !== old.team)) {
           const t = teamById(old.team), owned = t ? t.workflow.stages.filter((st) => st.owner === a.id) : [];
@@ -2847,9 +2888,15 @@ const telegram = require('./telegram');
 // 📊 資料表設定檔：data/sources/<名稱>.md（你自己的，不進 git、更新不會蓋掉）；沒有就看 templates/sources/<名稱>.md
 const SOURCE_DIR = path.join(DATA_DIR, 'sources');
 const validSourceName = (n) => typeof n === 'string' && /^[^\\/:*?"<>|.\x00-\x1f]{1,20}$/.test(n.trim());
-function sourceProfileText(name) {
+// 👤 每位成員自成一包：它的資料表、文件資料夾放在 data/members/<成員 id>/（不在別的成員設定裡出現）。
+// data/sources、data/docs 是舊版的共用位置，只當相容備援（升級時用到的都搬給成員了）
+const MEMBERS_DIR = path.join(DATA_DIR, 'members');
+const memberDir = (id) => path.join(MEMBERS_DIR, String(id || '').replace(/[^\w-]/g, '_'));
+const srcDirOf = (agentId) => (agentId ? path.join(memberDir(agentId), 'sources') : SOURCE_DIR);
+const memberSourceNames = (agentId) => { try { return fs.readdirSync(srcDirOf(agentId)).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).filter(validSourceName); } catch { return []; } };
+function sourceProfileText(name, agentId) {
   if (!validSourceName(name)) return null;
-  for (const [f, custom] of [[path.join(SOURCE_DIR, name.trim() + '.md'), true], [path.join(ROOT, 'templates', 'sources', name.trim() + '.md'), false]]) {
+  for (const [f, custom] of [...(agentId ? [[path.join(srcDirOf(agentId), name.trim() + '.md'), true]] : []), [path.join(SOURCE_DIR, name.trim() + '.md'), true], [path.join(ROOT, 'templates', 'sources', name.trim() + '.md'), false]]) {
     try { return { text: fs.readFileSync(f, 'utf8'), custom }; } catch {}
   }
   return null;
@@ -2857,12 +2904,29 @@ function sourceProfileText(name) {
 // 📮 通知補送：LINE／Telegram 暫時送不出去的訊息存在 state.outbox，背景重送（outbox.js）
 const outbox = require('./outbox').create({ state, saveState: () => saveState(), broadcast: (e) => broadcast(e) });
 // 📚 文件資料夾：主程式用你的帳號唯讀讀 html，依問題附相關段落（成員不需要檔案權限）
-const docBook = docsLib.create({ dataDir: DATA_DIR, appRoot: ROOT, log: (m) => console.log(m),
-  memberDirs: (n) => { const users = n ? CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)) : []; return (users.length ? users : CONFIG.agents).flatMap((a) => (a.extraDirs || []).map((d) => d.path)); },
-  rulesFor: (n, ruleFor) => CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)).map((a) => ruleFor(a, n)) });
-const docsInUse = () => [...new Set(CONFIG.agents.flatMap((a) => a.docFolders || []))].filter((n) => docBook.form(n));
-setInterval(() => docBook.tick(docsInUse()), 60000).unref();
-setTimeout(() => docBook.tick(docsInUse()), 5000).unref();
+// 文件資料夾也屬於成員：每位成員一本（data/members/<id>/docs），讀取權限只看這位成員自己的「額外可以存取的資料夾」
+const docLog = (m) => console.log(m);
+const docBooks = new Map();
+function docBookOf(agentId) {
+  const k = agentId || '';
+  if (!docBooks.has(k)) docBooks.set(k, agentId
+    ? docsLib.create({ dataDir: memberDir(agentId), appRoot: ROOT, log: docLog,
+      memberDirs: () => ((CONFIG.agents.find((a) => a.id === agentId) || {}).extraDirs || []).map((d) => d.path),
+      rulesFor: (n, ruleFor) => { const a = CONFIG.agents.find((x) => x.id === agentId); return a ? [ruleFor(a, n)] : []; } })
+    : docsLib.create({ dataDir: DATA_DIR, appRoot: ROOT, log: docLog, // 舊版共用位置（相容）
+      memberDirs: (n) => { const users = n ? CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)) : []; return (users.length ? users : CONFIG.agents).flatMap((a) => (a.extraDirs || []).map((d) => d.path)); },
+      rulesFor: (n, ruleFor) => CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)).map((a) => ruleFor(a, n)) }));
+  return docBooks.get(k);
+}
+const docBook = docBookOf(null);
+const docBookFor = (agent, name) => { const b = docBookOf(agent.id); return b.form(name) ? b : docBook; };
+function tickDocs() {
+  const byBook = new Map();
+  for (const a of CONFIG.agents) for (const n of a.docFolders || []) { const b = docBookFor(a, n); if (!b.form(n)) continue; if (!byBook.has(b)) byBook.set(b, new Set()); byBook.get(b).add(n); }
+  for (const [b, names] of byBook) b.tick([...names]);
+}
+setInterval(tickDocs, 60000).unref();
+setTimeout(tickDocs, 5000).unref();
 const hasRefs = (agent) => !!agent && ((agent.dataSources || []).length > 0 || (agent.docFolders || []).length > 0);
 // 成員的參考資料（唯讀資料表＋文件資料夾）：附在訊息前面；查了哪些文件記進稽核紀錄
 async function refCtx(agent, text, meta = {}) {
@@ -2870,14 +2934,17 @@ async function refCtx(agent, text, meta = {}) {
   if ((agent.dataSources || []).length && todoBook.configured()) parts.push(await todoBook.sourcesContext(agent, text));
   if ((agent.docFolders || []).length) {
     try {
-      const r = await docBook.context(agent, text);
+      const mine = docBookOf(agent.id), own = (agent.docFolders || []).filter((n) => mine.form(n)), rest = (agent.docFolders || []).filter((n) => !own.includes(n));
+      const r1 = own.length ? await mine.context({ ...agent, docFolders: own }, text) : { text: '', files: [] };
+      const r2 = rest.length ? await docBook.context({ ...agent, docFolders: rest }, text) : { text: '', files: [] };
+      const r = { text: [r1.text, r2.text].filter(Boolean).join('\n\n'), files: [...r1.files, ...r2.files] };
       if (r.text) parts.push(r.text);
       if (r.files.length || r.text) appendAudit(agent, { ts: Date.now(), type: 'docs', via: meta.via || '', who: String(meta.who || '').slice(0, 40), query: security.redact(String(text || '').slice(0, 300)), files: r.files.slice(0, 10) });
     } catch (e) { parts.push('【文件資料夾】（系統讀取失敗：' + e.message + '。請如實告訴使用者現在查不到，不要自己編。）'); }
   }
   return parts.filter(Boolean).join('\n\n');
 }
-const todoBook = todoLib.create({ config: CONFIG, saveConfig: () => saveConfig(), sourceProfile: (n) => { const t = sourceProfileText(n); return t ? todoLib.parseSourceProfile(t.text) : null; } });
+const todoBook = todoLib.create({ config: CONFIG, saveConfig: () => saveConfig(), sourceProfile: (n, agent) => { const t = sourceProfileText(n, agent && agent.id); return t ? todoLib.parseSourceProfile(t.text) : null; } });
 const lineBot = lineLib.create({ outbox, todo: todoBook, logExchange, feedback: addFeedback, groupRisk, redact: (t) => reporter.redact(t), config: CONFIG, state, saveState: () => saveState(), saveConfig: () => saveConfig(), hooks, broadcast: (e) => broadcast(e),
   agentById, agents: AGENTS, dispatch, stopRun, resetAgent, timers, proctree, ROOT, refCtx });
 lineBotRef = lineBot;
@@ -2933,9 +3000,26 @@ if (!CONFIG.rulesToTableMigrated) {
     (n, body) => { const f = path.join(DATA_DIR, 'docs', n + '.md'); backupAgentMd(f); fs.writeFileSync(f, docsLib.renderDocMd({ path: docBook.form(n).path, rules: body })); });
   CONFIG.rulesToTableMigrated = true; saveConfig(); reloadAgents(); todoBook.drop();
 }
+// v3.48：資料表、文件資料夾改成屬於成員（只做一次）。舊的共用檔案複製給正在用它的每一位成員（data/members/<id>/…），
+// 用到的舊檔搬進 .migrated 備份；沒人用的留在原位（相容，不再出現在畫面上）
+if (!CONFIG.memberResourcesMigrated) {
+  const used = { sources: new Set(), docs: new Set() };
+  const cp = (from, to) => { if (!fs.existsSync(from) || fs.existsSync(to)) return false; fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); return true; };
+  for (const a of CONFIG.agents) {
+    for (const n of a.dataSources || []) if (validSourceName(n) && cp(path.join(SOURCE_DIR, n + '.md'), path.join(srcDirOf(a.id), n + '.md'))) { used.sources.add(n); console.log('📦 資料表「' + n + '」給 ' + a.name); }
+    for (const n of a.docFolders || []) if (docsLib.validName(n) && cp(path.join(DATA_DIR, 'docs', n + '.md'), path.join(memberDir(a.id), 'docs', n + '.md'))) {
+      used.docs.add(n); cp(path.join(DATA_DIR, 'docs', '.index', n + '.json'), path.join(memberDir(a.id), 'docs', '.index', n + '.json')); console.log('📦 文件資料夾「' + n + '」給 ' + a.name);
+    }
+  }
+  const stash = (dir, n) => { try { fs.mkdirSync(path.join(dir, '.migrated'), { recursive: true }); fs.renameSync(path.join(dir, n + '.md'), path.join(dir, '.migrated', n + '.md')); } catch {} };
+  for (const n of used.sources) stash(SOURCE_DIR, n);
+  for (const n of used.docs) { stash(path.join(DATA_DIR, 'docs'), n); try { fs.unlinkSync(path.join(DATA_DIR, 'docs', '.index', n + '.json')); } catch {} }
+  CONFIG.memberResourcesMigrated = true; saveConfig(); reloadAgents(); todoBook.drop();
+}
 setImmediate(syncAgentMds); // 關機期間被改過的設定檔，開機時先套用（等其他模組都建好）
 const maint = maintLib.create({ state, saveState: () => saveState(), hooks, broadcast: (e) => broadcast(e), agentById, agents: AGENTS, AGENT_MD_DIR, SOURCE_DIR,
   readAudit, loadHistory, recentFeedback, parseAgentMd, parseSourceProfile: todoLib.parseSourceProfile, backupFile: backupAgentMd, logExchange,
+  sourceFile: (a, n) => { const f = path.join(srcDirOf(a.id), n + '.md'); return fs.existsSync(f) ? f : path.join(SOURCE_DIR, n + '.md'); },
   afterWrite: (f) => { if (f.kind === 'agent') syncAgentMds(); else todoBook.drop(); } });
 maintRef = maint;
 const afterTurn = afterturnLib.create({ security, proctree, agentById, state, saveState: () => saveState(), broadcast: (e) => broadcast(e), logExchange, appendAudit,

@@ -335,7 +335,9 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   // 📊 遷移（v3.45）：判讀規則放在資料表自己的設定檔（舊格式自動轉成新寫法）；成員人設不再有這段
   const chatP = (await J('/api/config')).agents.find((a) => a.id === 'chat').persona;
   assert.equal(chatP, '你是小幫手。');
-  const oldMd = fs.readFileSync(path.join(dir, 'data', 'sources', '舊表.md'), 'utf8');
+  // v3.48：資料表屬於成員——舊的共用檔複製給用它的成員，原檔搬進 .migrated
+  assert.ok(fs.existsSync(path.join(dir, 'data', 'sources', '.migrated', '舊表.md')), '原本的共用檔搬進 .migrated');
+  const oldMd = fs.readFileSync(path.join(dir, 'data', 'members', 'chat', 'sources', '舊表.md'), 'utf8');
   assert.match(oldMd, /^網址: https:\/\/docs\.google\.com\/spreadsheets\/d\/OLDSHEET/m); assert.match(oldMd, /^分頁: 一廠, 三廠$/m); assert.doesNotMatch(oldMd, /^到期欄/m);
   assert.match(oldMd, /---\n整理: 到期｜日期欄=H｜完成欄=P｜完成字=已完成｜範圍=7天\n列出: 名稱 = B\n附上時機: 舊表專用詞\n- 舊的回答規則 OLDRULE\n?$/);
   assert.ok(fs.readdirSync(path.join(dir, 'data', 'sources', '.backup')).some((f) => f.startsWith('舊表-')), '舊版有備份');
@@ -570,11 +572,11 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   assert.ok((await J('/api/config')).agents.find((a) => a.id === 'todo').dataSources.includes('耗材2'), '改名時成員跟著改');
   await J('/api/sources/' + encodeURIComponent('耗材2'), 'DELETE');
   assert.ok(!(await J('/api/config')).agents.find((a) => a.id === 'todo').dataSources.includes('耗材2'), '刪除時成員不再查');
-  const srcChk = (await J('/api/todo/sources', 'POST')).sources.filter((x) => x.name !== '舊表');
+  const srcChk = (await J('/api/todo/sources', 'POST')).sources.filter((x) => !/舊表$/.test(x.name));
   assert.deepEqual(srcChk.map((x) => [x.name, x.ok, x.rows, x.sheet]), [['儀器', true, 3, '設備 3 筆']]); assert.equal(srcChk[0].profileDue, 'C（校正到期日）'); assert.deepEqual(srcChk[0].dueCols, ['校正到期日']);
   // 不在待辦 Sheet 登記、只在設定檔寫網址：一樣讀得到
   await J('/api/sources/profile', 'PUT', { name: '設備2', text: '---\n網址: ' + EQ_URL + '\n分頁: 設備\n---\n' });
-  const srcChk2 = (await J('/api/todo/sources', 'POST')).sources.filter((x) => x.name !== '舊表');
+  const srcChk2 = (await J('/api/todo/sources', 'POST')).sources.filter((x) => !/舊表$/.test(x.name));
   assert.deepEqual(srcChk2.map((x) => [x.name, x.ok, x.rows]), [['儀器', true, 3], ['設備2', true, 3]]);
   // 未結案巡檢：線上 Google 試算表、分頁關鍵字、刪除線 → 照規則判斷好再交給模型
   const CTRL = 'https://docs.google.com/spreadsheets/d/CTRLSHEET/edit';

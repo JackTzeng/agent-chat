@@ -457,10 +457,10 @@ function create(ctx) {
     try { cache.sources = (await call('sources')).sources || []; } catch (e) { if (/不認得的動作/.test(e.message)) throw new Error('Google Sheet 的 Apps Script 是舊版，請重貼 Code.gs 並重新部署'); throw e; }
     cache.sAt = Date.now(); return cache.sources;
   }
-  async function readSource(name) {
-    // 快取 2 分鐘；設定檔的網址、分頁、標題列一改就重讀（不用等）
-    const prof = ctx.sourceProfile ? ctx.sourceProfile(name) : null;
-    const k = 'src:' + name + '|' + (prof ? [prof.url, prof.tabs, prof.headerRow].join('|') : ''), c = cache[k];
+  async function readSource(name, agent = null) {
+    // 快取 2 分鐘；設定檔的網址、分頁、標題列一改就重讀（不用等）。資料表屬於成員：不同成員可以有同名、不同網址的表
+    const prof = ctx.sourceProfile ? ctx.sourceProfile(name, agent) : null;
+    const k = 'src:' + (agent ? agent.id : '') + ':' + name + '|' + (prof ? [prof.url, prof.tabs, prof.headerRow].join('|') : ''), c = cache[k];
     if (c && Date.now() - c.at < 120000) return c.data;
     const data = await fetchSource(name, prof && prof.url, prof && prof.tabs, prof && prof.headerRow);
     cache[k] = { at: Date.now(), data }; return data;
@@ -498,10 +498,10 @@ function create(ctx) {
     const own = agent ? parseSourceSections(agent.persona).rules : new Map();
     const out = [], skipped = [];
     for (const n of names.slice(0, 5)) {
-      const conn = ctx.sourceProfile ? ctx.sourceProfile(n) : null;
+      const conn = ctx.sourceProfile ? ctx.sourceProfile(n, agent) : null;
       const prof = mergeProfile(conn, own.get(n) || (hasRules(conn) ? conn : null));
       if (!sourceRelevant(n, prof, text)) { skipped.push(n); continue; }
-      try { const src = await readSource(n); out.push(prof.mode === 'open' ? openCasesSummary(src, prof, text, now) : prof.due ? profileSummary(src, prof, text, now) : sourceSummary(src, text, now, prof) + (prof.rules ? '\n【這份表的回答規則】\n' + prof.rules : '')); }
+      try { const src = await readSource(n, agent); out.push(prof.mode === 'open' ? openCasesSummary(src, prof, text, now) : prof.due ? profileSummary(src, prof, text, now) : sourceSummary(src, text, now, prof) + (prof.rules ? '\n【這份表的回答規則】\n' + prof.rules : '')); }
       catch (e) { out.push('【唯讀資料表：' + safe(n, 20) + '】系統現在讀不到（' + short(e.message, 120) + '）。請如實告訴使用者，不要猜。'); }
     }
     if (skipped.length) out.push('（另有唯讀資料表：' + skipped.map((x) => safe(x, 20)).join('、') + '；這則訊息沒提到相關的事，所以沒附。被問到時系統會自動附上，你不用去找。）');
