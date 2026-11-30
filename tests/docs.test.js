@@ -57,7 +57,7 @@ test('掃描與檢索：允許清單、章節號優先、只讀 html、不跟隨
     const env = { DOC_ALLOWED_ROOTS: lib.top, DOC_MIN_SCAN_GAP_MS: '0' };
     const book = docsLib.create({ dataDir, appRoot, env });
     // 允許清單與路徑檢查
-    assert.throws(() => book.save('壞', '', { path: path.join(base, 'outside') }), /允許清單/);
+    assert.throws(() => book.save('壞', '', { path: path.join(base, 'outside') }), /沒有權限讀這個資料夾/);
     assert.throws(() => book.save('壞', '', { path: lib.top + path.sep + '..' + path.sep + 'outside' }), /\.\./);
     assert.throws(() => book.save('壞', '', { path: 'relative/dir' }), /完整路徑/);
     assert.throws(() => docsLib.create({ dataDir, appRoot, env: { DOC_ALLOWED_ROOTS: base } }).checkRoot(path.join(appRoot, 'x')), /程式資料夾/);
@@ -209,6 +209,11 @@ const fs = require('fs'); let inp = ''; process.stdin.on('data', (d) => (inp += 
   await J('/api/chat/asst', 'POST', { text: 'USP 665 萃取' });
   const p2 = await waitFor(() => { const l = fs.readFileSync(log, 'utf8').trim().split('\n'); const x = JSON.parse(l.at(-1)).prompt; return /TABLE-RULE/.test(x) && x; }, 'table rule prompt');
   assert.ok(!/RULE-TEXT/.test(p2)); assert.match(p2, /USP_665_/);
+  // 🧰 能力一覽 API
+  const cap = (await J('/api/capabilities?agent=asst')).report;
+  assert.equal(cap.name, '助理'); assert.ok(cap.data.some((d) => /文件資料夾：USP/.test(d.name)));
+  assert.ok(cap.actions.some((x) => x.key === 'schedule' && x.told === x.runs));
+  assert.match(prompt, /【排程建議】/, '網頁對話會告訴它可以寫排程建議');
   // 刪除：成員的勾選一起拿掉
   await J('/api/docs/USP', 'DELETE');
   assert.equal((await J('/api/config')).agents.find((a) => a.id === 'asst').docFolders, undefined);
@@ -258,5 +263,20 @@ test('掃描不會變成迴圈：兩次掃描至少隔 1 分鐘（重建索引�
     lib.w('USP_9_New/index.html', page('9', '<p>NEW</p>')); T += 11 * 60000; book.tick(['USP']); await new Promise((r) => setTimeout(r, 300));
     assert.equal(logs.length, 2); assert.match(logs[1], /更新完成：4 個檔案（這次讀了 1 個.*定時更新）/);
     T += 1000; await book.scan('USP', { force: true, reason: '你按了重建索引' }); assert.equal(logs.length, 3, '重建索引不受 1 分鐘限制');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('讀取權限跟著成員：資料夾要在用它的成員的「額外可以存取的資料夾」裡', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-docmember-'));
+  try {
+    const lib = makeLibrary(base); fs.mkdirSync(path.join(base, 'app'));
+    let dirs = [];
+    const book = docsLib.create({ dataDir: path.join(base, 'data'), appRoot: path.join(base, 'app'), env: {}, memberDirs: () => dirs });
+    assert.throws(() => book.save('藥典', '', { path: lib.top }), /額外可以存取的資料夾/);
+    dirs = [lib.top];
+    assert.equal(book.save('藥典', '', { path: lib.top }), '藥典');
+    assert.equal((await book.scan('藥典')).files, 3);
+    dirs = []; // 成員把資料夾拿掉 → 讀不到
+    assert.match(book.status('藥典').error, /沒有權限讀這個資料夾/);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });

@@ -38,7 +38,7 @@ function parseDocMd(text) {
   return o;
 }
 function renderDocMd(form) {
-  return ['# 📚 文件資料夾：「路徑:」是讀哪個資料夾（要在 local-settings.txt 的 DOC_ALLOWED_ROOTS 裡）；下面是這個資料夾的使用規則。',
+  return ['# 📚 文件資料夾：「路徑:」是讀哪個資料夾（要在使用它的成員的「額外可以存取的資料夾」裡）；下面是這個資料夾的使用規則。',
     '# 規則可以寫：副檔名、更新間隔、排除、附上時機、章節號、最多段數、每段字數，其他文字是給成員的回答規則。某位成員要用不同規則，在他的人設另寫「## 文件資料夾：名稱」段落。',
     '路徑: ' + String(form.path || '').trim(), '', String(form.rules || '').trim(), ''].join('\n');
 }
@@ -137,7 +137,7 @@ function inside(root, p) {
 }
 const splitRoots = (v) => String(v || '').split(process.platform === 'win32' ? ';' : /[;:]/).map((x) => x.trim()).filter(Boolean);
 
-function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () => Date.now(), rulesFor = () => [] } = {}) {
+function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () => Date.now(), rulesFor = () => [], memberDirs = () => [] } = {}) {
   // 讀哪些副檔名、多久更新：由用這個資料夾的成員人設段落決定（副檔名取聯集、更新間隔取最短；都沒寫＝html、htm，10 分鐘）；搜尋時再照各成員自己的設定過濾
   const tableRule = (name) => { const f = form(name); return (f && f.rule) || {}; };
   const ruleFor = (agent, name) => parseDocSections(agent && agent.persona).get(name) || tableRule(name); // 成員自己的段落優先，沒有就用資料夾設定檔的
@@ -147,8 +147,10 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
   const DIR = path.join(dataDir, 'docs'), IDX = path.join(DIR, '.index');
   const mem = new Map(); // 名稱 → { root, files: Map(rel → {m, s, c:[{t,lc}]}), at, error, scanning }
 
-  const allowedRoots = () => [...splitRoots(env.DOC_ALLOWED_ROOTS), ...splitRoots(env.AGENT_ALLOWED_ROOTS)];
-  function checkRoot(raw) {
+  // 🔒 讀取權限跟著成員：資料夾要在「用它的成員」自己的「額外可以存取的資料夾」裡（那份清單本身受 AGENT_ALLOWED_ROOTS 保護）；
+  // 還沒有成員用它時，看所有成員的額外資料夾。local-settings.txt 的 DOC_ALLOWED_ROOTS 仍然有效（舊設定相容）
+  const allowedRoots = (name) => [...(memberDirs(name) || []).map(String), ...splitRoots(env.DOC_ALLOWED_ROOTS)];
+  function checkRoot(raw, name = null) {
     const p = String(raw || '').trim();
     if (!p) throw new Error('還沒填路徑');
     if (/(^|[\\/])\.\.([\\/]|$)/.test(p)) throw new Error('路徑不能有 ..');
@@ -156,8 +158,8 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
     const abs = path.resolve(p);
     if (abs === path.parse(abs).root) throw new Error('不能用整個磁碟');
     if (appRoot && (inside(appRoot, abs) || inside(abs, appRoot))) throw new Error('不能讀 Agent Chat 程式資料夾（裡面有密鑰）');
-    const roots = allowedRoots();
-    if (!roots.some((r) => inside(r, abs))) throw new Error('這個資料夾還沒加進允許清單：在程式資料夾的 local-settings.txt 加一行 DOC_ALLOWED_ROOTS=' + abs + '（或它的上層），再按「🔄 只重新啟動」');
+    const roots = allowedRoots(name);
+    if (!roots.some((r) => inside(r, abs))) throw new Error('沒有權限讀這個資料夾：到要用它的成員設定，在「額外可以存取的資料夾」加入 ' + abs + '（或它的上層），選「唯讀」就可以');
     return abs;
   }
 
@@ -225,7 +227,7 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
   const MIN_GAP_MS = env.DOC_MIN_SCAN_GAP_MS != null && env.DOC_MIN_SCAN_GAP_MS !== '' ? Number(env.DOC_MIN_SCAN_GAP_MS) : 60000; // 測試用可調
   function scan(name, { force = false, reason = '' } = {}) {
     const f = form(name); if (!f) return Promise.reject(new Error('找不到文件資料夾「' + name + '」'));
-    let root; try { root = checkRoot(f.path); } catch (e) { const st = loadCache(name, ''); st.error = e.message; return Promise.reject(e); }
+    let root; try { root = checkRoot(f.path, name); } catch (e) { const st = loadCache(name, ''); st.error = e.message; return Promise.reject(e); }
     const st = loadCache(name, root);
     if (st.root !== root) { st.root = root; st.files = new Map(); }
     if (st.scanning) return st.scanning;
@@ -271,7 +273,7 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
   }
   function status(name) {
     const f = form(name); if (!f) return null;
-    let root = '', rootError = ''; try { root = checkRoot(f.path); } catch (e) { rootError = e.message; }
+    let root = '', rootError = ''; try { root = checkRoot(f.path, name); } catch (e) { rootError = e.message; }
     const st = mem.get(name) || (root ? loadCache(name, root) : null);
     let chunks = 0; if (st) for (const [, v] of st.files) chunks += v.c.length;
     return { name, path: f.path, exts: wantExts(name), scanMin: scanEvery(name) / 60000, files: st ? st.files.size : 0, chunks, at: st ? st.at : 0, error: rootError || (st && st.error) || '', scanning: !!(st && st.scanning), skipped: (st && st.skipped) || 0 };
@@ -280,7 +282,7 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
   // ---------- 搜尋 ----------
   async function ensure(name, waitMs) {
     const f = form(name); if (!f) throw new Error('找不到文件資料夾「' + name + '」');
-    const root = checkRoot(f.path);
+    const root = checkRoot(f.path, name);
     const st = loadCache(name, root);
     const ageMs = now() - (st.at || 0), every = scanEvery(name);
     if (!st.at || (st.exts && st.exts !== wantExts(name).join(','))) { const p = scan(name, { reason: st.at ? '成員改了要讀的副檔名' : '第一次查詢' }).catch(() => {}); await Promise.race([p, new Promise((r) => setTimeout(r, waitMs))]); } // 第一次，或成員改了要讀的副檔名

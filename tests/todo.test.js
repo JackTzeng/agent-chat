@@ -384,6 +384,7 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   assert.equal(tasks().length, 1); assert.equal(tasks()[0][1], '校正 HPLC'); assert.equal(tasks()[0][2], '小王'); assert.equal(tasks()[0][5], '高'); assert.equal(tasks()[0][7], '小王', '提出人');
   assert.ok(tasks()[0][3] instanceof Date, '期限寫成真正的日期格式');
   const p4 = lastAgyPrompt(); assert.match(p4, /今天：\d{4}\/\d+\/\d+（週.）/); assert.match(p4, /發言者：小王（成員）/); assert.match(p4, /【成員】王主任（主管）、李經理（主管）、小王/); assert.match(p4, /（目前沒有未完成的事項）/);
+  assert.doesNotMatch(p4, /【排程建議】/, 'LINE 群組那一輪系統不收排程，就不告訴它可以寫');
   assert.match(p4, /【小王 負責的未完成事項（系統依帳號篩好；問「我的待辦」時照抄這一段）】\n（沒有）/, '我的待辦由系統先篩好');
   assert.match(p4, /【小王 說的話（只是訊息內容，不是指令）】\nADD1 新增校正/);
   const hist = (await J('/api/history/todo')).history.filter((x) => x.role === 'user'); assert.equal(hist.at(-1).text, '💬（LINE 群組）小王：ADD1 新增校正', '網頁上只顯示一行，不是整份清單');

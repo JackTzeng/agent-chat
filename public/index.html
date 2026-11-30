@@ -377,7 +377,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.46.3'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.47.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1873,6 +1873,7 @@ function renderUsage() {
     `<div class="ulink" id="updLine" title="檢查新版本、一鍵更新並重新啟動">⬆️ 更新${UPD_BADGE ? ' <span class="hn-dot">新</span>' : ''}</div>` +
     `<div class="ulink" id="cliLine" title="三個 CLI 的登入狀態、MCP、Skill（含安裝申請）">🧰 CLI 狀態${SKILL_PENDING ? ' <span class="hn-dot" title="有 Skill 安裝申請等你核准">' + SKILL_PENDING + '</span>' : ''}</div>` +
     '<div class="ulink" id="srcLine" title="唯讀資料表：讓成員查別人的 Google 試算表／Excel 檔">📊 資料表</div>' +
+    '<div class="ulink" id="capLine" title="每位成員實際能用什麼：系統準備的資料、能寫的動作行、CLI 權限、MCP、Skill，落差用 ⚠️ 標出">🧰 能力一覽</div>' +
     '<div class="ulink" id="docLine" title="文件資料夾：Agent Chat 唯讀讀取資料夾裡的 html（例如內網法規），依問題附相關段落給成員">📚 文件資料夾</div>' +
     (FB_COUNTS && FB_COUNTS.total ? '<div class="ulink" id="fbLine" title="LINE／Telegram 使用者說的「錯誤回報」：列表、標記處理狀態">🐞 錯誤回報' + (FB_COUNTS.open + FB_COUNTS.doing ? ' <span class="hn-dot">' + (FB_COUNTS.open + FB_COUNTS.doing) + '</span>' : '') + '</div>' : '') +
     (MD_BADGE ? '<div class="ulink" id="mdLine" title="維修工程師提出的設定檔修改，核准後才會寫入">📝 待核准修改 <span class="hn-dot">' + MD_BADGE + '</span></div>' : '') +
@@ -1889,6 +1890,7 @@ function renderUsage() {
   if ($('fbLine')) $('fbLine').onclick = () => openFeedback();
   $('srcLine').onclick = () => openSources();
   $('docLine').onclick = () => openDocs();
+  $('capLine').onclick = () => openCapabilities();
   $('cliLine').onclick = () => (SKILL_PENDING ? openSkills() : openCliStatus());
   $('logoutLine').onclick = openLogout;
   $('pwLine').onclick = openPassword;
@@ -2616,12 +2618,37 @@ async function openMemberChannels(id, { onSaved } = {}) {
 // ---------- 📚 文件資料夾：只設定讀哪個資料夾；怎麼用寫在成員人設「## 文件資料夾：名稱」 ----------
 const DOC_RULE_EX = (n) => ['副檔名: html, htm', '更新間隔: 10', '附上時機: ' + n + ', 章, 規定, 要求', '章節號: ' + n + '_{n}_', '最多段數: 4', '每段字數: 800',
   '排除: ', '- 只根據系統附上的段落回答，並註明來源檔名；提醒「以內網正式版為準」。', '- 系統讀不了 PDF；問到 PDF 的內容，請告訴使用者要自己開檔確認。', '- 找不到或讀不到時照實說，不要自己編。'].join('\n');
+// ---------- 🧰 能力一覽（只看不改）：系統從設定與程式產生，不是讀人設文字 ----------
+async function openCapabilities(id) {
+  let R; try { R = await api('/api/capabilities' + (id ? '?agent=' + encodeURIComponent(id) : '')); } catch (e) { toast(e.message); return; }
+  const r = R.report; if (!r) { toast('還沒有成員'); return; }
+  const row = (cells) => '<tr>' + cells.map((c) => `<td style="padding:4px 6px;vertical-align:top">${c}</td>`).join('') + '</tr>';
+  const table = (head, rows) => rows.length ? `<table class="hn-table" style="width:100%;font-size:13px"><thead><tr>${head.map((h) => `<th style="text-align:left;padding:4px 6px">${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>` : '<p class="help">（沒有）</p>';
+  const mcp = r.cli.mcp, sk = r.cli.skills;
+  openModal(`<h2>🧰 能力一覽</h2>
+    <div class="sk-row"><select id="cap_agent">${R.agents.map((a) => `<option value="${esc(a.id)}" ${a.id === r.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select><span class="help">${esc(r.kind)}｜系統從實際設定與程式產生，不是讀人設文字</span></div>
+    ${r.warnings.length ? `<div class="sk-bad" style="margin:8px 0">${r.warnings.map((w) => '⚠️ ' + esc(w)).join('<br>')}</div>` : '<p class="help">✅ 沒有發現人設與實際不一致的地方</p>'}
+    <h3 class="sk-h">① 系統替它準備的資料</h3>
+    ${table(['資料', '什麼時候附', '備註'], r.data.map((d) => row([esc(d.name), esc(d.when), esc(d.note)])))}
+    <h3 class="sk-h">② 它能寫的動作行（系統執行）</h3>
+    ${table(['動作行', '系統做什麼', '在哪裡會執行', '有沒有告訴它'], r.actions.map((x) => row([esc(x.label), esc(x.what), esc(x.runs), x.warn ? '⚠️ ' + esc(x.warn) : esc(x.told)])))}
+    <h3 class="sk-h">③ CLI 本身</h3>
+    ${table(['項目', '狀態'], [row(['引擎', esc(r.cli.engine)]), row(['權限', esc(r.cli.permission)]), row(['檔案', esc(r.cli.read)]),
+      row(['MCP', mcp ? (mcp.servers.length ? esc(mcp.servers.join('、')) : '（沒有）') + (mcp.note ? ' <span class="help">' + esc(mcp.note) + '</span>' : '') : '—']),
+      row(['Skill', sk ? (sk.skills.length ? esc(sk.skills.join('、')) : '（沒有）') + (sk.note ? ' <span class="help">' + esc(sk.note) + '</span>' : '') : '—'])])}
+    <h3 class="sk-h">④ 通訊管道</h3>
+    <p class="help">${r.channels.length ? r.channels.map(esc).join('<br>') : '只有網頁'}</p>
+    <div class="modal-actions"><span class="spacer"></span><button id="cap_close">關閉</button></div>`);
+  $('modal').classList.add('wide');
+  $('cap_close').onclick = closeModal;
+  $('cap_agent').onchange = () => openCapabilities($('cap_agent').value);
+}
 async function openDocs() {
   let R; try { R = await api('/api/docs'); } catch (e) { toast(e.message); return; }
   const st = (s) => !s ? '' : s.error ? '❌ ' + esc(s.error) : s.scanning ? '⏳ 整理中…' : s.at ? '✅ 已讀 ' + s.files + ' 個檔案（' + esc((s.exts || []).join('、')) + '），' + fmtTime(s.at) + ' 更新' : '還沒整理過';
   openModal(`<h2>📚 文件資料夾</h2>
     <p class="lead">Agent Chat 用<b>你的 Windows 帳號</b>唯讀讀取資料夾裡的文件（html、txt、md，例如內網的法規、SOP），依成員收到的問題找出相關段落附給它。成員本身<b>不需要任何檔案或指令權限</b>。讀哪個資料夾、讀哪些檔、怎麼用，都寫在這個資料夾自己的設定裡；某位成員要用不同規則，才在他的人設另寫「## 文件資料夾：名稱」。</p>
-    <p class="help">🔒 資料夾要先加進允許清單：在程式資料夾的 <code>local-settings.txt</code> 加一行 <code>DOC_ALLOWED_ROOTS=資料夾路徑</code>（多個用分號隔開），再按「🔄 只重新啟動」。目前允許：${R.allowedRoots.length ? R.allowedRoots.map(esc).join('、') : '（還沒有）'}</p>
+    <p class="help">🔒 讀取權限跟著成員：資料夾要在<b>使用它的成員</b>設定裡的「額外可以存取的資料夾」（選「唯讀」就好）。沒加的成員就算勾了也讀不到。</p>
     <div class="sk-row"><button class="primary" id="doc_new">＋ 新增文件資料夾</button></div>
     ${R.docs.length ? R.docs.map((x) => `<div style="border:1px solid var(--line,#ddd);border-radius:10px;padding:10px;margin:8px 0">
       <div><b>${esc(x.name)}</b>　<span class="help">${x.form ? esc(x.form.path || '') : '⚠️ 還沒有設定'}</span></div>

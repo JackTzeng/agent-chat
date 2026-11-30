@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.46.3';
+const VERSION = '3.47.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -19,6 +19,7 @@ const afterturnLib = require('./afterturn');
 const todoLib = require('./todo');
 const docsLib = require('./docs');
 const caps = require('./caps');
+const capview = require('./capview');
 const harnessLib = require('./harness');
 const { createSecurity, inside, isProtectedEnvKey } = require('./security');
 
@@ -604,7 +605,25 @@ function freeHeader(agent) {
 // 同一段對話內容沒變，就只送一行提示；第一輪、內容有變、或每 N 輪（避免被 CLI 自動壓縮掉）才完整送。
 const headerRefresh = () => { const n = Number(harness.cfg().headerRefresh); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 10; };
 const HEADER_SAME = '【說明沒有變動】你的身分、團隊成員、交接規則、守則與記憶，都和這段對話開頭給你的那一份完全相同，請照那一份做。';
-function fullHeader(agent, opts) { return (opts.taskId ? tasks.promptHeader(agent, opts) : freeHeader(agent)) + '\n' + timers.promptHint(); }
+function capabilityReport(a) {
+  const own = todoLib.parseSourceSections(a.persona).rules, ownDocs = docsLib.parseDocSections(a.persona);
+  const sources = (a.dataSources || []).map((n) => { const t = sourceProfileText(n), pr = t && todoLib.parseSourceProfile(t.text), o = own.get(n); return { name: n, exists: !!t, hasRules: todoLib.hasRules(pr), own: !!o, keywords: (o || pr || {}).keywords }; });
+  const docs = (a.docFolders || []).map((n) => { const f = docBook.form(n), r = docBook.ruleFor(a, n); return { name: n, exists: !!f, status: f ? docBook.status(n) : null, hasRules: !!(f && String(f.rules || '').trim()), own: ownDocs.has(n), keywords: r.keywords }; });
+  const perm = a.engine === 'claude' ? '權限模式 ' + (a.permissionMode || 'auto') + ((a.allowedTools || []).length ? '，允許工具 ' + a.allowedTools.length + ' 項' : '')
+    : a.engine === 'codex' ? '沙箱 ' + (a.sandbox || 'workspace-write') : a.engine === 'agy' ? '存取等級 ' + agy.access(a) : '';
+  const cs = cliStatus.snapshot(), mm = (cs.members || []).find((m) => m.id === a.id), sk = (skills.snapshot().members || []).find((m) => m.id === a.id);
+  const L = CONFIG.line || {}, t = a.telegram || {};
+  const tg = [t.prefix ? '主 bot 前綴 ' + t.prefix : '', t.botToken ? '專屬 bot' + (t.groups ? '（含群組）' : '') : ''].filter(Boolean).join('、');
+  return capview.build(a, { ...actionFacts(a), caps: caps.of(a), sources, docs, folders: (a.extraDirs || []).map((d) => ({ path: d.path, mode: d.mode })), permission: perm,
+    agyReadNoFiles: a.engine === 'agy' && agy.access(a) === 'read' && (isTodoKeeper(a) || !!a.brief),
+    mcp: mm ? { servers: mm.servers || [], note: mm.note || '' } : { servers: [], note: cs.at ? '' : '還沒檢查過：到「🧰 CLI 狀態」按重新檢查' },
+    skills: sk ? { skills: sk.skills || [], note: sk.note || '' } : null,
+    line: { group: L.groupAgentId === a.id, dm: L.agentId === a.id }, telegram: tg ? '📱 Telegram：' + tg : '' });
+}
+// 🧰 告訴它能寫什麼、系統收不收，問同一個判斷（capview.allowAction）：群組那一輪不收排程，就不提排程
+const actionFacts = (agent) => ({ todoKeeper: isTodoKeeper(agent), handoffTargets: allowedTargets(agent), canUrgent: canUrgent(agent) });
+const allowAction = (agent, key, opts) => capview.allowAction(agent, key, opts, actionFacts(agent));
+function fullHeader(agent, opts) { return (opts.taskId ? tasks.promptHeader(agent, opts) : freeHeader(agent)) + (allowAction(agent, 'schedule', opts) ? '\n' + timers.promptHint() : ''); }
 function dedupHeader(agent, opts, key) {
   const full = fullHeader(agent, opts), every = headerRefresh();
   const hash = require('crypto').createHash('sha1').update(full).digest('hex').slice(0, 12);
@@ -1370,9 +1389,9 @@ function startRun(agent, userText, opts = {}) {
     const guard = (what, fn) => { try { fn(); } catch (e) { console.error(what + '失敗：', e); emit({ kind: 'tool', text: '⚠️ ' + what + '失敗：' + e.message }); } };
     if (!opts.taskId && replyText && !run.stopped && !agent.standalone && !groupTurn) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
     // 🧩【安裝 Skill】→ 建立安裝申請（等使用者核准，不會自動安裝）
-    if (replyText && !run.stopped && !groupTurn) guard('Skill 安裝申請', () => { for (const r of skills.fromReply(agent, replyText))
+    if (replyText && !run.stopped && allowAction(agent, 'skill', opts)) guard('Skill 安裝申請', () => { for (const r of skills.fromReply(agent, replyText))
       emit({ kind: 'tool', text: r.error ? '🧩 Skill 安裝申請沒有送出：' + r.error : '🧩 已送出 Skill 安裝申請 #' + r.id + '（' + r.source + ' → ' + r.targetLabel + '），下載檢查後等使用者核准' }); });
-    if (replyText && !run.stopped && !groupTurn) guard('排程建議', () => { for (const r of timers.collect(agent, replyText, opts.taskId || null))
+    if (replyText && !run.stopped && allowAction(agent, 'schedule', opts)) guard('排程建議', () => { for (const r of timers.collect(agent, replyText, opts.taskId || null))
       emit({ kind: 'tool', text: r.error ? '⏰ 排程建議沒有送出：' + r.error : '⏰ 已送出排程建議（' + timers.describe(r.proposal) + '），等你在「排程」核准' }); });
     // 📋 網頁對話的待辦管家：模型寫的【待辦】動作行，由系統（以管理員／主管身分）檢查後寫進 Google Sheet，結果附在這一輪後面
     if (opts.todoWeb && replyText && !run.stopped && run.outcome !== 'ok') {
@@ -2440,6 +2459,12 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { records: readAudit(m0[1], Math.min(200, Number(url.searchParams.get('limit')) || 50)) });
     }
     if (p === '/api/usage' && req.method === 'GET') return send(res, 200, usageSnapshot());
+    // 🧰 能力一覽：一位成員實際能用什麼（資料、動作行、CLI 權限／MCP／Skill）＋人設與實際的落差
+    if (p === '/api/capabilities' && req.method === 'GET') {
+      const list = CONFIG.agents.map((x) => ({ id: x.id, name: x.name, avatar: x.avatar }));
+      const a = agentById(url.searchParams.get('agent') || '') || CONFIG.agents[0];
+      return send(res, 200, { agents: list, report: a ? capabilityReport(a) : null });
+    }
     if (p === '/api/clistatus' && req.method === 'GET') { const snap = cliStatus.snapshot(); if (!snap.at && !snap.running) { cliStatus.refresh().catch((e) => console.error('CLI 狀態檢查失敗：' + e.message)); snap.running = true; } return send(res, 200, snap); }
     if (p === '/api/skills' && req.method === 'GET') return send(res, 200, skills.snapshot());
     if (p.startsWith('/api/skills') && req.method === 'POST') {
@@ -2833,6 +2858,7 @@ function sourceProfileText(name) {
 const outbox = require('./outbox').create({ state, saveState: () => saveState(), broadcast: (e) => broadcast(e) });
 // 📚 文件資料夾：主程式用你的帳號唯讀讀 html，依問題附相關段落（成員不需要檔案權限）
 const docBook = docsLib.create({ dataDir: DATA_DIR, appRoot: ROOT, log: (m) => console.log(m),
+  memberDirs: (n) => { const users = n ? CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)) : []; return (users.length ? users : CONFIG.agents).flatMap((a) => (a.extraDirs || []).map((d) => d.path)); },
   rulesFor: (n, ruleFor) => CONFIG.agents.filter((a) => (a.docFolders || []).includes(n)).map((a) => ruleFor(a, n)) });
 const docsInUse = () => [...new Set(CONFIG.agents.flatMap((a) => a.docFolders || []))].filter((n) => docBook.form(n));
 setInterval(() => docBook.tick(docsInUse()), 60000).unref();
