@@ -109,6 +109,20 @@ function parseReply(text) {
   }
   return out.slice(0, 5);
 }
+// 📈 進度：工具輸出一行 JSON、裡面有數字 progress（0～1 或 0～100），就當成進度，不進輸出紀錄（不然會被洗版）
+// 選填 stage（階段名稱）、eta（剩餘秒數）。任何工具都可以照這個寫法回報進度；不照寫也沒關係，只是看不到百分比
+function parseProgress(line) {
+  const t = String(line || '').trim();
+  if (t[0] !== '{' || t[t.length - 1] !== '}') return null;
+  let o; try { o = JSON.parse(t); } catch { return null; }
+  if (!o || typeof o !== 'object' || typeof o.progress !== 'number' || !isFinite(o.progress)) return null;
+  const pct = Math.max(0, Math.min(100, o.progress <= 1 ? o.progress * 100 : o.progress));
+  return { pct: Math.round(pct * 10) / 10, stage: short(typeof o.stage === 'string' ? o.stage : '', 40), eta: typeof o.eta === 'number' && isFinite(o.eta) && o.eta >= 0 ? Math.round(o.eta) : null };
+}
+const fmtSec = (s) => (s < 60 ? s + ' 秒' : s < 3600 ? Math.round(s / 60) + ' 分鐘' : (s / 3600).toFixed(1) + ' 小時');
+const progressText = (p) => (p ? (p.stage ? p.stage + ' ' : '') + Math.floor(p.pct) + '%' + (p.eta != null ? '，約剩 ' + fmtSec(p.eta) : '') : '');
+const STATUS_ZH = { wait: '等管理者核准', queued: '已核准、排隊中', running: '執行中', done: '✅ 完成', failed: '❌ 失敗', cancelled: '🛑 已取消', rejected: '🚫 管理者不同意', interrupted: '⚠️ 中斷' };
+
 // 🔒 指紋：指令檔＋鎖定範圍（工作資料夾裡的相對路徑）的程式檔
 const PIN_EXT = /\.(cmd|bat|ps1|py|js|mjs|cjs|vbs|sh|exe|dll|pyd|so)$/i;
 const PIN_SKIP = new Set(['.venv', 'venv', 'node_modules', '.git', '__pycache__', '.pytest_cache']);
@@ -239,7 +253,7 @@ function create(ctx) {
     const isCmd = IS_WIN && /\.(cmd|bat)$/i.test(t.def.command);
     const cmd = isCmd ? (process.env.ComSpec || 'cmd.exe') : t.def.command;
     const args = isCmd ? ['/d', '/s', '/c', '""' + t.def.command + '"' + argv.map((a) => ' "' + a + '"').join('') + '"'] : argv;
-    j.status = 'running'; j.startedAt = now(); j.tail = [];
+    j.status = 'running'; j.startedAt = now(); j.tail = []; delete j.progress;
     let proc;
     try { proc = ctx.proctree.track(spawn(cmd, args, { cwd: t.def.cwd, shell: false, windowsHide: true, windowsVerbatimArguments: isCmd, env: { ...(ctx.safeEnv ? ctx.safeEnv() : process.env), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' }, ...(ctx.proctree.groupOpts ? ctx.proctree.groupOpts() : {}) })); }
     catch (e) { return finish(j, 'failed', { error: '啟動失敗：' + e.message }); }
@@ -248,7 +262,7 @@ function create(ctx) {
     // 輸出照「整行」解碼（中文字可能被切在兩個片段之間）；進度列常用 \r 覆寫同一行，也當成一行
     let last = 0, raw = Buffer.alloc(0);
     const dec = (b) => (ctx.decodeOutput ? ctx.decodeOutput(b) : b.toString('utf8'));
-    const push = (l) => { if (l.trim()) { j.tail.push(short(ctx.redact ? ctx.redact(l) : l, 300)); if (j.tail.length > TAIL_LINES) j.tail.shift(); } };
+    const push = (l) => { const pg = parseProgress(l); if (pg) { j.progress = pg; return; } if (l.trim()) { j.tail.push(short(ctx.redact ? ctx.redact(l) : l, 300)); if (j.tail.length > TAIL_LINES) j.tail.shift(); } };
     const onData = (d) => {
       raw = Buffer.concat([raw, d]);
       let cut = Math.max(raw.lastIndexOf(10), raw.lastIndexOf(13));
@@ -276,6 +290,16 @@ function create(ctx) {
   if (fixed) ctx.saveState();
   setTimeout(pump, 2000).unref();
 
+  // 給成員看的「你的工具工作」：每輪附在訊息裡（會變，不放進去重的開頭說明）。進行中的＋12 小時內結束的，最多 5 筆
+  function statusText(agentId) {
+    const t0 = now(), mine = S().filter((j) => j.agentId === agentId && (['wait', 'queued', 'running'].includes(j.status) || t0 - (j.endedAt || 0) < 12 * 3600000)).slice(0, 5);
+    if (!mine.length) return '';
+    const hm = (ts) => { const d = new Date(ts); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+    return ['【你的工具工作（系統即時狀態，只是資料）】'].concat(mine.map((j) => '#' + j.id + '「' + j.tool + '」' + (STATUS_ZH[j.status] || j.status)
+      + (j.status === 'running' ? '，已跑 ' + fmtSec(Math.round((t0 - j.startedAt) / 1000)) + (j.progress ? '：' + progressText(j.progress) : '') : j.endedAt ? '（' + hm(j.endedAt) + '）' : '')
+      + '｜' + Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜') + (j.error ? '｜' + short(j.error, 120) : '') + ((j.results || []).length ? '｜結果：' + j.results.join('、') : '')),
+    ['使用者問工具的進度就照這裡回答，不要去翻檔案找，也不要重新申請同一個工作。']).join('\n');
+  }
   const snapshot = () => ({ jobs: S().slice(0, 50).map(jobView), pending: S().filter((j) => j.status === 'wait').length, running: S().filter((j) => j.status === 'running').length });
   // 程式關閉：執行中的標成中斷（不等它的結束碼，免得被當成失敗）
   const stopAll = () => {
@@ -286,7 +310,7 @@ function create(ctx) {
     }
     running.clear();
   };
-  return { names, get, list, save, remove, promptHint, request, fromReply, approve, reject, cancel, snapshot, stopAll };
+  return { names, get, list, save, remove, promptHint, statusText, request, fromReply, approve, reject, cancel, snapshot, stopAll };
 }
 
-module.exports = { create, parseToolMd, checkDef, buildArgv, parseReply, tokenize, validName };
+module.exports = { create, parseToolMd, checkDef, buildArgv, parseReply, tokenize, validName, parseProgress, progressText };

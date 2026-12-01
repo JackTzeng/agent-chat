@@ -378,7 +378,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.49.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.49.1'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -2873,6 +2873,7 @@ async function openToolJobs() {
     <div class="hn-list">${R.jobs.map((j) => `<div class="hn-item"><div class="grow" style="white-space:normal">
       <b>#${j.id} ${esc(j.agentName)}「${esc(j.tool)}」</b>　${ST[j.status] || esc(j.status)}${dur(j) ? '｜' + dur(j) : ''}<span class="help">｜${fmtTime(j.createdAt)}</span>
       <small>${esc(Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜'))}</small>
+      ${j.status === 'running' && j.progress ? `<div style="margin:4px 0"><div style="height:6px;background:var(--line,#ddd);border-radius:3px;overflow:hidden"><div style="height:100%;width:${Math.min(100, j.progress.pct)}%;background:var(--accent,#c96442)"></div></div><small>${esc(j.progress.stage || '')} ${Math.floor(j.progress.pct)}%${j.progress.eta != null ? '，約剩 ' + (j.progress.eta < 60 ? j.progress.eta + ' 秒' : Math.round(j.progress.eta / 60) + ' 分鐘') : ''}</small></div>` : ''}
       ${j.error ? `<small style="color:#e5484d">${esc(j.error)}</small>` : ''}${(j.results || []).length ? `<small>結果：${esc(j.results.join('、'))}</small>` : ''}
       ${(j.tail || []).length && ['running', 'failed', 'done'].includes(j.status) ? `<details><summary style="font-size:12px;cursor:pointer">輸出（最後 ${j.tail.length} 行）</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto">${esc(j.tail.join('\n'))}</pre></details>` : ''}
       <div class="sk-row" style="margin-top:4px">${j.status === 'wait' ? `<button class="primary" data-tj="${j.id}" data-act="approve">核准</button><button data-tj="${j.id}" data-act="reject">不要</button>` : ''}${['queued', 'running'].includes(j.status) ? `<button data-tj="${j.id}" data-act="cancel">取消</button>` : ''}</div>

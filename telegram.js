@@ -674,7 +674,7 @@ exports.start = function start(ctx) {
         case 'tool': {
           const tl = ctx.tools && ctx.tools(); if (!tl) return say(chatId, '工具功能還沒啟動');
           const mm = arg.trim().match(/^#?(\d+)\s+(ok|no|stop)$/i);
-          if (!mm) { const js = tl.snapshot().jobs.filter((j) => ['wait', 'queued', 'running'].includes(j.status)); return say(chatId, js.length ? '🧩 工具工作：\n' + js.map((j) => '#' + j.id + ' ' + j.agentName + '「' + j.tool + '」' + ({ wait: '等你核准', queued: '排隊中', running: '執行中' }[j.status]) + '｜' + Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜')).join('\n') + '\n\n/tool 編號 ok 核准、no 不要、stop 取消' : '目前沒有等待或執行中的工具工作'); }
+          if (!mm) { const js = tl.snapshot().jobs.filter((j) => ['wait', 'queued', 'running'].includes(j.status)); return say(chatId, js.length ? '🧩 工具工作：\n' + js.map((j) => '#' + j.id + ' ' + j.agentName + '「' + j.tool + '」' + ({ wait: '等你核准', queued: '排隊中', running: '執行中' }[j.status]) + (j.status === 'running' && j.progress ? '（' + (j.progress.stage ? j.progress.stage + ' ' : '') + Math.floor(j.progress.pct) + '%）' : '') + '｜' + Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜')).join('\n') + '\n\n/tool 編號 ok 核准、no 不要、stop 取消' : '目前沒有等待或執行中的工具工作'); }
           try {
             const r = /^ok$/i.test(mm[2]) ? tl.approve(mm[1], '你（Telegram）') : /^no$/i.test(mm[2]) ? tl.reject(mm[1], '你（Telegram）') : tl.cancel(mm[1], '你（Telegram）');
             return say(chatId, /^ok$/i.test(mm[2]) ? '✅ 已核准 #' + r.id + '，開始排隊執行' : /^no$/i.test(mm[2]) ? '🚫 不執行 #' + r.id : '🛑 正在取消 #' + r.id);

@@ -577,6 +577,8 @@ function create(ctx) {
     if (/^\/new$/i.test(text)) return say(ctx.resetAgent(agent.id) ? '🆕 已開新對話' : '我正在工作，請先傳 /stop');
     if (/^\/stop$/i.test(text)) { ctx.stopRun(agent.id); return say('⏹ 已停止'); }
     if ((mm = /^(核准工具|拒絕工具|取消工具)\s*#?(\d+)$/.exec(text)) && ctx.tools) {
+      const job = ctx.tools.snapshot().jobs.find((x) => x.id === Number(mm[2]));
+      if (job && !isLineAgent(job.agentId)) return say('⚠️ 工具 #' + job.id + ' 是「' + job.agentName + '」的，請到網頁「🧩 工具工作」或 Telegram /tool 處理');
       try { const r = mm[1] === '核准工具' ? ctx.tools.approve(mm[2], '你（LINE 私聊）') : mm[1] === '拒絕工具' ? ctx.tools.reject(mm[2], '你（LINE 私聊）') : ctx.tools.cancel(mm[2], '你（LINE 私聊）');
         return say(mm[1] === '核准工具' ? '✅ 已核准工具 #' + r.id + '，開始排隊執行' : mm[1] === '拒絕工具' ? '🚫 不執行工具 #' + r.id : '🛑 正在取消工具 #' + r.id); } catch (e) { return say('⚠️ ' + e.message); }
     }
@@ -843,9 +845,11 @@ function create(ctx) {
   }
   function unpair() { cfg().allowedUserIds = []; ctx.saveConfig(); changed(); return status(); }
 
-  // 🧩 工具工作：通知管理者（LINE 一對一）；可以直接回「核准工具 N」
+  // 🧩 工具工作：只有「這個 LINE bot 對應的成員」（一對一或群組）的工作才走 LINE（跟排程通知一樣）；
+  // 其他成員的申請由網頁、主 Telegram 通知，不會跑進別人專用的 LINE
+  const isLineAgent = (agentId) => !!agentId && (agentId === cfg().agentId || agentId === (groupAgent() || {}).id);
   function onToolJob({ job: j, event }) {
-    if (!configured() || !allowed().length) return;
+    if (!configured() || !allowed().length || !isLineAgent(j.agentId)) return;
     const ps = Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜');
     let msg = '';
     if (event === 'request' && j.status === 'wait') msg = '🧩 ' + j.agentName + ' 申請執行工具「' + j.tool + '」#' + j.id + '：\n' + ps + '\n核准請回「核准工具 ' + j.id + '」，不要請回「拒絕工具 ' + j.id + '」';

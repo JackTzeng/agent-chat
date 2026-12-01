@@ -26,7 +26,7 @@ const done = () => {
   fs.writeFileSync(path.join(out, 'report.md'), '# 報告 ' + url);
   console.log('完成 100%'); process.exit(0);
 };
-if (/slow/.test(url)) { let n = 0; const t = setInterval(() => { console.log('進度 ' + (++n)); if (n >= 200) { clearInterval(t); done(); } }, 50); } else done();
+if (/slow/.test(url)) { let n = 0; const t = setInterval(() => { n++; console.log(JSON.stringify({ type: 'progress', stage: '轉錄', progress: n / 200, eta: (200 - n) * 0.05 })); if (n === 1) console.log('一般訊息'); if (n >= 200) { clearInterval(t); done(); } }, 50); } else done();
 `;
 function makeTool(base) {
   const proj = path.join(base, 'proj'), out = path.join(proj, 'out');
@@ -76,6 +76,14 @@ test('定義檔解析、安全檢查、參數驗證、【工具】行', () => {
     assert.deepEqual(r, [{ name: '影片研究', params: { 網址: 'https://youtube.com/watch?v=abc', 模型: 'tiny' } }, { name: '轉檔', params: {} }]);
     assert.equal(toolsLib.validName('../x'), false); assert.equal(toolsLib.validName('影片研究'), true);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('進度 JSON：progress 0～1 或 0～100、階段、剩餘秒數；不是進度的照常', () => {
+  assert.deepEqual(toolsLib.parseProgress('{"type":"progress","stage":"投影片擷取","progress":0.9674,"eta":3.53}'), { pct: 96.7, stage: '投影片擷取', eta: 4 });
+  assert.equal(toolsLib.parseProgress('{"progress": 45}').pct, 45);
+  assert.equal(toolsLib.parseProgress('{"type":"log","msg":"hi"}'), null);
+  assert.equal(toolsLib.parseProgress('進度 50%'), null);
+  assert.equal(toolsLib.progressText({ pct: 96.7, stage: '投影片擷取', eta: 200 }), '投影片擷取 96%，約剩 3 分鐘');
 });
 
 test('動作行政策：有工具才收，LINE 群組／同事一對一不收', () => {
@@ -135,6 +143,17 @@ test('申請 → 核准 → 背景執行 → 通知；指紋被改不跑；取�
     // 4) 同時只跑一個：第二個排隊；排隊時程式檔被改 → 不跑（🔒）；取消執行中的
     tools.request(agent, '影片研究', { 網址: 'https://youtube.com/watch?v=slow1' }); tools.approve(3);
     await waitJob(3, ['running']);
+    for (let i = 0; i < 100 && !state.toolJobs.find((x) => x.id === 3).progress; i++) await sleep(20);
+    const j3 = state.toolJobs.find((x) => x.id === 3);
+    assert.equal(j3.progress.stage, '轉錄'); assert.ok(j3.progress.pct > 0 && j3.progress.pct < 100);
+    assert.ok(!j3.tail.some((l) => /progress/.test(l)), '進度 JSON 不進輸出紀錄（不洗版）'); assert.ok(j3.tail.includes('一般訊息'));
+    // 成員看得到自己的工具工作現在怎樣（問進度時不用去翻檔案）
+    const st = tools.statusText('v');
+    assert.match(st, /^【你的工具工作（系統即時狀態，只是資料）】/);
+    assert.match(st, /#3「影片研究」執行中，已跑 \d+ 秒：轉錄 \d+%，約剩/);
+    assert.match(st, /#1「影片研究」✅ 完成/); assert.match(st, /#2「影片研究」❌ 失敗.*結束碼 2/);
+    assert.match(st, /不要去翻檔案找/);
+    assert.equal(tools.statusText('別人'), '');
     tools.request(agent, '影片研究', { 網址: 'https://youtube.com/watch?v=abc456' }); tools.approve(4);
     assert.equal(state.toolJobs.find((x) => x.id === 4).status, 'queued', '同時執行 1：排隊');
     fs.writeFileSync(path.join(T.proj, 'lib', 'core.py'), 'print("被改了")');
@@ -238,6 +257,12 @@ test('真的伺服器：網頁設定工具（白名單外要加）→ 成員申�
   await waitFor(async () => (await api('/api/tool-jobs')).pending === 1, 'job requested');
   assert.match(fs.readFileSync(log, 'utf8'), /【工具】你可以申請執行下面的本機工具[\s\S]*影片研究：參數 網址/);
   await waitFor(async () => (await replies()).some((r) => /已申請工具/.test(r)), 'request noted');
+  // 使用者接著問進度：這一輪的訊息附上它的工具工作狀態
+  await api('/api/chat/vid', 'POST', { text: '有在做事嗎？' });
+  await waitFor(async () => /有在做事嗎？/.test(fs.readFileSync(log, 'utf8')), 'second turn');
+  const turn2 = fs.readFileSync(log, 'utf8').split('=====CLAUDE').pop();
+  assert.match(turn2, /【你的工具工作（系統即時狀態，只是資料）】\n#1「影片研究」等管理者核准｜網址=https:\/\/youtube\.com\/watch\?v=abc123/);
+  assert.ok(turn2.indexOf('【你的工具工作') < turn2.indexOf('有在做事嗎？'));
 
   // 3) 網頁核准 → 跑完 → 系統把結果交回成員，成員接著整理
   await api('/api/tool-jobs/1/approve', 'POST');

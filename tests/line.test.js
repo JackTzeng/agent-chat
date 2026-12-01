@@ -42,6 +42,7 @@ let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
   let text = '收到：' + (inp.match(/【使用者訊息】\\n([^\\n]*)/) || [])[1];
   if (inp.includes('GOODREMIND')) text = '好的，已記下行程。\\n【排程建議】明天 15:00｜提醒使用者：下午三點開會\\n請核准。';
   if (inp.includes('TIMERFIRE')) text = '提醒：開會時間到了！';
+  if (inp.includes('NEEDTOOL')) text = '申請：\\n【工具】測工具｜值=abc';
   o({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   o({ type: 'result', subtype: 'success', session_id: 'sess-' + process.pid, total_cost_usd: 0, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } });
 });
@@ -98,6 +99,10 @@ test('LINE bot through the real server', { timeout: 120000 }, async (t) => {
     ],
   }));
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
+  // 🧩 兩位成員都有工具：PM（跟 LINE 無關）、助理（LINE 對應的成員）
+  const toolDir = path.join(dir, 'workspace', 'tooltest'); fs.mkdirSync(toolDir, { recursive: true });
+  fs.writeFileSync(path.join(toolDir, 'job.js'), '#!/usr/bin/env node\nconsole.log("ok")\n', { mode: 0o755 });
+  for (const id of ['pm', 'asst']) { const d = path.join(dir, 'data', 'members', id, 'tools'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, '測工具.md'), '指令: ' + path.join(toolDir, 'job.js') + '\n參數: {值}\n工作資料夾: ' + toolDir + '\n規則: 值=[a-z]+\n'); }
   fs.writeFileSync(path.join(bin, 'claude'), MOCK_CLAUDE, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'cloudflared'), MOCK_CLOUDFLARED, { mode: 0o755 });
   const log = path.join(dir, 'calls.log');
@@ -238,6 +243,21 @@ test('LINE bot through the real server', { timeout: 120000 }, async (t) => {
   assert.equal(chk.ok, false);
   assert.ok(chk.steps.some((s) => /已用 7 \/ 200/.test(s.msg)), '顯示本月推播用量');
   assert.equal((await J('/api/line')).bot.name, '測試助理');
+
+  // 10b) 🧩 工具申請：只有 LINE 對應的成員（助理）的才走 LINE；別的成員（PM）的不會出現在這個 LINE，也不能在這裡核准
+  const pushesWith = (re) => sent('push').filter((c) => re.test(textsOf(c))).length;
+  await J('/api/chat/pm', 'POST', { text: 'NEEDTOOL' });
+  const pmJob = await waitFor(async () => (await J('/api/tool-jobs')).jobs.find((x) => x.agentId === 'pm'), 'pm tool job');
+  await sleep(300);
+  assert.equal(pushesWith(/申請執行工具/), 0, 'PM 的工具申請不會推到助理專用的 LINE');
+  const nReply = sent('reply').length;
+  await hookPost([msg('U_owner', '核准工具 ' + pmJob.id, 'rt-tool-pm')]);
+  await waitFor(() => sent('reply').length > nReply, 'tool approve reply');
+  assert.match(textsOf(sent('reply')[sent('reply').length - 1]), /是「PM」的，請到網頁/);
+  assert.equal((await J('/api/tool-jobs')).jobs.find((x) => x.id === pmJob.id).status, 'wait', 'LINE 不能核准別的成員的工具');
+  await J('/api/chat/asst', 'POST', { text: 'NEEDTOOL' });
+  await waitFor(() => pushesWith(/助理 申請執行工具「測工具」/) === 1, 'asst tool push');
+  await J('/api/tool-jobs/' + pmJob.id + '/reject', 'POST');
 
   // 11) 一鍵公開通道：自動抓網址、設到 LINE、請 LINE 測試
   await J('/api/line/tunnel', 'POST', { on: true });
