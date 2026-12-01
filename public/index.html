@@ -377,7 +377,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.48.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.48.1'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -392,8 +392,42 @@ async function api(path, opts = {}) {
   const r = await fetch(withToken(path), { credentials: 'same-origin', ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) } });
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && IDLE.ready) lockScreen(); // 伺服器那邊已經上鎖（閒置太久、或在別的地方登出）
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  if (!r.ok) throw Object.assign(new Error(j.error || ('HTTP ' + r.status)), { data: j, status: r.status });
   return j;
+}
+// 🔐 資料夾不在白名單：問要不要加入（要輸入登入密碼；AI 成員沒辦法做這件事）。加好回傳 true
+function askAllowRoot(dir) {
+  return new Promise((resolve) => {
+    openModal2(`<h2>🔐 把資料夾加進白名單？</h2>
+      <p class="lead">成員只能存取「白名單」裡的資料夾。這個資料夾還不在裡面：</p>
+      <p><code>${esc(dir)}</code></p>
+      <div class="field"><label>可以加它本身，或它的上層（上層的話，裡面的資料夾以後都不用再問）</label><input id="ar_path" value="${esc(dir)}"></div>
+      <div class="field"><label>輸入登入密碼確認</label><input id="ar_pw" type="password" autocomplete="current-password"></div>
+      <p class="help">不能加整個磁碟或 Agent Chat 程式資料夾。加了馬上生效；之後可以在左下「🔐 白名單」移除。</p>
+      <div class="modal-actions"><span class="spacer"></span><button id="ar_no">取消</button><button class="primary" id="ar_ok">加入白名單</button></div>`);
+    $('ar_no').onclick = () => { closeModal2(); resolve(false); };
+    $('ar_ok').onclick = async () => {
+      try { const r = await api('/api/allowed-roots', { method: 'POST', body: JSON.stringify({ path: $('ar_path').value.trim(), password: $('ar_pw').value }) }); toast('✅ 已加入白名單：' + r.path); closeModal2(); resolve(true); }
+      catch (e) { toast(e.message); }
+    };
+    setTimeout(() => $('ar_pw').focus(), 50);
+  });
+}
+async function openAllowedRoots() {
+  let R; try { R = await api('/api/allowed-roots'); } catch (e) { toast(e.message); return; }
+  const FROM = { default: '預設工作區', safe: '安全工作區', web: '網頁加的', local: 'local-settings.txt' };
+  openModal(`<h2>🔐 白名單（成員可以存取的根目錄）</h2>
+    <p class="lead">成員的工作資料夾、額外資料夾，都要在這些資料夾裡面。網頁上加要輸入登入密碼；AI 成員沒辦法改這份清單。</p>
+    <table class="hn-table" style="width:100%;font-size:13px"><tbody>${R.roots.map((r) => `<tr><td style="padding:4px 6px"><code>${esc(r.path)}</code></td><td class="help">${FROM[r.from] || r.from}</td><td>${r.from === 'web' ? `<button data-arrm="${esc(r.path)}">移除</button>` : ''}</td></tr>`).join('')}</tbody></table>
+    ${R.missing.length ? '<p class="help">⚠️ 找不到、先略過：' + R.missing.map(esc).join('、') + '</p>' : ''}
+    <div class="modal-actions"><button id="ar_add">＋ 加入資料夾</button><span class="spacer"></span><button id="ar_close">關閉</button></div>`);
+  $('ar_close').onclick = closeModal;
+  $('ar_add').onclick = async () => { const d = prompt('資料夾完整路徑（例如 D:\\資料 或 \\\\伺服器\\共用）'); if (d && await askAllowRoot(d.trim())) openAllowedRoots(); };
+  document.querySelectorAll('[data-arrm]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('從白名單移除？\n' + b.dataset.arrm + '\n用到這裡面資料夾的成員會被暫停，直到你再加回來。')) return;
+    try { await api('/api/allowed-roots', { method: 'DELETE', body: JSON.stringify({ path: b.dataset.arrm }) }); toast('已移除'); } catch (e) { toast(e.message); }
+    openAllowedRoots();
+  }));
 }
 // ---------- 🔒 閒置自動上鎖（預設 10 分鐘沒有操作；local-settings.txt 的 IDLE_LOCK_MIN 可改，0＝關閉）----------
 // 只有你真的在操作（打字、點選、移動滑鼠、捲動、觸控）才算；畫面自己更新不算。伺服器也會照同樣規則失效登入，不只是畫面蓋起來
@@ -1304,7 +1338,11 @@ async function openAgentForm(id) {
         closeModal(); await refreshAgents(); selectAgent(r.id);
         toast('✅ 已新增「' + body.name.trim() + '」。其他成員要開新對話才會認識它');
       }
-    } catch (e) { toast(e.message); $('f_save').disabled = false; }
+    } catch (e) {
+      $('f_save').disabled = false;
+      if (e.data && e.data.needRoot && await askAllowRoot(e.data.needRoot)) { $('f_save').click(); return; } // 加進白名單後自動再存一次
+      toast(e.message);
+    }
   };
   if (editing) $('f_delete').onclick = async () => {
     if (!confirm('確定刪除「' + editing.name + '」？\n（對話記錄檔會保留在 data 資料夾，但介面上不會再顯示）')) return;
@@ -1858,6 +1896,7 @@ function renderUsage() {
     (OUTBOX_N ? `<div class="ulink" id="outboxLine" title="LINE／Telegram 暫時送不出去的通知，系統會自動重送">📮 待重送 <span class="hn-dot">${OUTBOX_N}</span></div>` : '') +
     `<div class="ulink" id="updLine" title="檢查新版本、一鍵更新並重新啟動">⬆️ 更新${UPD_BADGE ? ' <span class="hn-dot">新</span>' : ''}</div>` +
     `<div class="ulink" id="cliLine" title="三個 CLI 的登入狀態、MCP、Skill（含安裝申請）">🧰 CLI 狀態${SKILL_PENDING ? ' <span class="hn-dot" title="有 Skill 安裝申請等你核准">' + SKILL_PENDING + '</span>' : ''}</div>` +
+    '<div class="ulink" id="rootLine" title="成員可以存取哪些資料夾（白名單）">🔐 白名單</div>' +
     '<div class="ulink" id="capLine" title="每位成員實際能用什麼：系統準備的資料、能寫的動作行、CLI 權限、MCP、Skill，落差用 ⚠️ 標出">🧰 能力一覽</div>' +
     (FB_COUNTS && FB_COUNTS.total ? '<div class="ulink" id="fbLine" title="LINE／Telegram 使用者說的「錯誤回報」：列表、標記處理狀態">🐞 錯誤回報' + (FB_COUNTS.open + FB_COUNTS.doing ? ' <span class="hn-dot">' + (FB_COUNTS.open + FB_COUNTS.doing) + '</span>' : '') + '</div>' : '') +
     (MD_BADGE ? '<div class="ulink" id="mdLine" title="維修工程師提出的設定檔修改，核准後才會寫入">📝 待核准修改 <span class="hn-dot">' + MD_BADGE + '</span></div>' : '') +
@@ -1873,6 +1912,7 @@ function renderUsage() {
   if ($('mdLine')) $('mdLine').onclick = () => openMdProposals();
   if ($('fbLine')) $('fbLine').onclick = () => openFeedback();
   $('capLine').onclick = () => openCapabilities();
+  $('rootLine').onclick = () => openAllowedRoots();
   $('cliLine').onclick = () => (SKILL_PENDING ? openSkills() : openCliStatus());
   $('logoutLine').onclick = openLogout;
   $('pwLine').onclick = openPassword;

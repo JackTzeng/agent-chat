@@ -232,3 +232,27 @@ test('🔑 old SHA-256 hash file still works; ACCESS_TOKEN passwords cannot be c
   assert.equal(envAuth.passwordFromEnv, true);
   assert.throws(() => envAuth.changePassword(r, 'testing-password-at-least-16', 'another-password-x'), /ACCESS_TOKEN/);
 });
+
+test('🔐 網頁加白名單：要登入密碼；擋整個磁碟、程式資料夾與它的上層、程式資料夾裡面（預設 workspace 除外）；存檔、重開還在；只能移除網頁加的', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-roots-'));
+  try {
+    const root = path.join(base, 'app'), dataDir = path.join(root, 'data'), extra = path.join(base, '共用', '藥典'); fs.mkdirSync(extra, { recursive: true }); fs.mkdirSync(dataDir, { recursive: true });
+    const env = { ACCESS_TOKEN: 'roots-test-password-long', AGENT_SAFE_ROOT: path.join(base, 'safe') };
+    const req = { socket: { remoteAddress: '127.0.0.1' }, headers: {} };
+    const sec = createSecurity({ root, dataDir, host: '127.0.0.1', port: 1, env, log: () => {} });
+    assert.throws(() => sec.assertAllowedDir(extra), (e) => /不在核准的工作根目錄內/.test(e.message) && e.needRoot === path.resolve(extra));
+    assert.throws(() => sec.addAllowedRoot(req, extra, 'wrong-password'), /密碼不正確/);
+    assert.throws(() => sec.addAllowedRoot(req, path.parse(base).root, env.ACCESS_TOKEN), /整個磁碟/);
+    assert.throws(() => sec.addAllowedRoot(req, base, env.ACCESS_TOKEN), /程式資料夾或它的上層/);
+    assert.throws(() => sec.addAllowedRoot(req, dataDir, env.ACCESS_TOKEN), /程式資料夾裡面/);
+    assert.throws(() => sec.addAllowedRoot(req, path.join(base, '不存在'), env.ACCESS_TOKEN), /找不到這個資料夾/);
+    const added = sec.addAllowedRoot(req, path.dirname(extra), env.ACCESS_TOKEN);
+    assert.equal(sec.assertAllowedDir(extra), path.resolve(extra), '加了上層，裡面的資料夾都可以');
+    assert.ok(sec.listRoots().some((r) => r.path === added && r.from === 'web'));
+    const sec2 = createSecurity({ root, dataDir, host: '127.0.0.1', port: 1, env, log: () => {} });
+    assert.equal(sec2.assertAllowedDir(extra), path.resolve(extra), '重開後還在（data/allowed-roots.json）');
+    assert.throws(() => sec2.removeAllowedRoot(sec2.listRoots().find((r) => r.from === 'default').path), /只能移除在網頁上加的/);
+    sec2.removeAllowedRoot(added);
+    assert.throws(() => sec2.assertAllowedDir(extra), /不在核准的工作根目錄內/);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});

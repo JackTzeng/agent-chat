@@ -249,11 +249,53 @@ function createSecurity({ root, dataDir, host, port, env = process.env, log = co
     if (inside(real, canonicalExisting(root)) || inside(canonicalExisting(root), real) || real === path.parse(real).root) safeRoot = '';
     else { safeRoot = real; if (!allowedRoots.includes(real)) allowedRoots.push(real); }
   } catch { safeRoot = ''; }
+  // 🔐 網頁上加的白名單（data/allowed-roots.json）：要輸入登入密碼才加得進去；跟 AGENT_ALLOWED_ROOTS 同一套檢查，
+  // 另外不能是程式資料夾裡面（除了預設的 workspace）——data/ 有密鑰。啟動時載入，不存在的先略過
+  const webRootsFile = path.join(dataDir, 'allowed-roots.json');
+  let webRoots = []; try { webRoots = (JSON.parse(fs.readFileSync(webRootsFile, 'utf8')).roots || []).map(String); } catch {}
+  function rootCheck(raw) {
+    const p = String(raw || '').trim();
+    if (!p || !path.isAbsolute(p)) throw Object.assign(new Error('請填完整路徑（例如 D:\\資料 或 \\\\伺服器\\共用）'), { status: 400 });
+    if (/["%'!^&|<>\r\n]/.test(p)) throw Object.assign(new Error('路徑含有不允許的特殊字元'), { status: 400 });
+    if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw Object.assign(new Error('找不到這個資料夾：' + p + '（請先用這台電腦的檔案總管確認打得開）'), { status: 400 });
+    const real = canonicalExisting(p), repo = canonicalExisting(root);
+    if (real === path.parse(real).root) throw Object.assign(new Error('不可以把整個磁碟加進白名單'), { status: 400 });
+    if (inside(real, repo)) throw Object.assign(new Error('不可以把 Agent Chat 程式資料夾或它的上層加進白名單'), { status: 400 });
+    if (inside(repo, real) && !inside(canonicalExisting(defaultRoot), real)) throw Object.assign(new Error('不可以把 Agent Chat 程式資料夾裡面的資料夾加進白名單（裡面有密鑰）'), { status: 400 });
+    return real;
+  }
+  for (const w of webRoots) { try { const r = rootCheck(w); if (!allowedRoots.includes(r)) allowedRoots.push(r); } catch { missingRoots.push(w); } }
+  const saveWebRoots = () => { fs.writeFileSync(webRootsFile + '.tmp', JSON.stringify({ roots: webRoots }, null, 2) + '\n', { mode: 0o600 }); fs.renameSync(webRootsFile + '.tmp', webRootsFile); };
+  // 重要動作要再輸入一次登入密碼（跟改密碼共用失敗次數限制）
+  function verifyPassword(req, supplied) {
+    const key = (req && req.socket && req.socket.remoteAddress) || 'unknown', now = Date.now(), entry = failures.get(key);
+    if (entry && entry.until > now && entry.count >= LOGIN_MAX_FAILURES) throw Object.assign(new Error('錯太多次，請過 10 分鐘再試'), { status: 429 });
+    if (!crypto.timingSafeEqual(passwordHash, hashOf(supplied || ''))) {
+      failures.set(key, { count: (entry && entry.until > now ? entry.count : 0) + 1, until: now + LOGIN_WINDOW });
+      throw Object.assign(new Error('密碼不正確'), { status: 403 });
+    }
+  }
+  function addAllowedRoot(req, raw, supplied) {
+    verifyPassword(req, supplied);
+    const r = rootCheck(raw);
+    if (!allowedRoots.includes(r)) allowedRoots.push(r);
+    if (!webRoots.includes(r)) { webRoots.push(r); saveWebRoots(); }
+    log('🔐 白名單新增（網頁，已驗證密碼）：' + r);
+    return r;
+  }
+  function removeAllowedRoot(raw) {
+    const r = String(raw || '');
+    if (!webRoots.includes(r)) throw Object.assign(new Error('只能移除在網頁上加的（local-settings.txt 裡的請到那裡改）'), { status: 400 });
+    webRoots = webRoots.filter((x) => x !== r); saveWebRoots();
+    const i = allowedRoots.indexOf(r); if (i >= 0) allowedRoots.splice(i, 1);
+    return r;
+  }
+  const listRoots = () => allowedRoots.map((r) => ({ path: r, from: r === canonicalExisting(defaultRoot) ? 'default' : r === safeRoot ? 'safe' : webRoots.includes(r) ? 'web' : 'local' }));
   function assertAllowedDir(raw, { mustExist = false } = {}) {
     const absolute = path.resolve(root, String(raw || ''));
     const canonical = canonicalOrParent(absolute);
     if (!allowedRoots.some((r) => inside(r, canonical)))
-      throw new Error('路徑不在核准的工作根目錄內：' + absolute + '（在 local-settings.txt 的 AGENT_ALLOWED_ROOTS 加上這個資料夾或它的上層）');
+      throw Object.assign(new Error('路徑不在核准的工作根目錄內：' + absolute + '（存成員設定時輸入登入密碼就能加進白名單；也可以在 local-settings.txt 的 AGENT_ALLOWED_ROOTS 加上）'), { needRoot: absolute });
     if (mustExist && (!fs.existsSync(absolute) || !fs.statSync(absolute).isDirectory()))
       throw new Error('資料夾不存在：' + absolute);
     return absolute;
@@ -294,6 +336,6 @@ function createSecurity({ root, dataDir, host, port, env = process.env, log = co
     return s;
   }
   return { verifyHost, checkOrigin, authenticated, touch, changePassword, passwordFromEnv: fromEnv, idleLockMin: IDLE / 60000, jsonRequest, login, logout, logoutAll, checkAgent,
-    assertAllowedDir, fileWithin, safeEnvironment, redact, allowedRoots: [...allowedRoots], missingRoots, safeRoot };
+    assertAllowedDir, fileWithin, safeEnvironment, redact, allowedRoots: [...allowedRoots], missingRoots, safeRoot, addAllowedRoot, removeAllowedRoot, listRoots, verifyPassword };
 }
 module.exports = { createSecurity, inside, isProtectedEnvKey };

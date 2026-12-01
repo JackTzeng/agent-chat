@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.48.0';
+const VERSION = '3.48.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -182,7 +182,7 @@ function blockedHelp(reason) {
   if (/add-dir 不會強制唯讀/.test(reason))
     return '怎麼處理：到這位成員的「⚙️ 設定」→ 額外資料夾，把這個資料夾改成「可讀寫」後儲存（如果是副本資料夾通常沒關係）；需要真的唯讀的話，改用 Codex 成員讀它，或在 Windows 資料夾內容的「安全性」設成唯讀。';
   if (/不在核准的工作根目錄內|不存在，先略過/.test(reason))
-    return '怎麼處理：在程式資料夾的 local-settings.txt 加一行 AGENT_ALLOWED_ROOTS=那個資料夾（或它的上層），再按左下角「⬆️ 更新／重新啟動」→「🔄 只重新啟動」。';
+    return '怎麼處理：打開這位成員的「⚙️ 設定」按儲存，系統會問你要不要把那個資料夾加進白名單（輸入登入密碼確認）；或在 local-settings.txt 加一行 AGENT_ALLOWED_ROOTS=那個資料夾，再「🔄 只重新啟動」。';
   if (/唯讀限制沒有擋住/.test(reason))
     return '怎麼處理：先確認資料夾裡被改的檔案；沒問題的話，到這位成員的「⚙️ 設定」按儲存就會解除暫停。要讓它改檔案，請把存取等級改成「可寫入」。';
   if (/完整權限模式/.test(reason))
@@ -2503,6 +2503,16 @@ const server = http.createServer(async (req, res) => {
       const a = agentById(url.searchParams.get('agent') || '') || CONFIG.agents[0];
       return send(res, 200, { agents: list, report: a ? capabilityReport(a) : null });
     }
+    // 🔐 成員可以存取的根目錄白名單：網頁上加要輸入登入密碼（AI 成員沒有任何途徑能改）；local-settings.txt 的照樣有效
+    if (p === '/api/allowed-roots' && req.method === 'GET') return send(res, 200, { roots: security.listRoots(), missing: security.missingRoots });
+    if (p === '/api/allowed-roots' && (req.method === 'POST' || req.method === 'DELETE')) {
+      try {
+        const b = await readBody(req);
+        const r = req.method === 'POST' ? security.addAllowedRoot(req, String(b.path || ''), String(b.password || '')) : security.removeAllowedRoot(String(b.path || ''));
+        reloadAgents(); agentsChanged(); // 之前因為白名單被暫停的成員，現在可能可以用了
+        return send(res, 200, { ok: true, path: r, roots: security.listRoots() });
+      } catch (e) { return send(res, e.status || 400, { error: e.message }); }
+    }
     if (p === '/api/clistatus' && req.method === 'GET') { const snap = cliStatus.snapshot(); if (!snap.at && !snap.running) { cliStatus.refresh().catch((e) => console.error('CLI 狀態檢查失敗：' + e.message)); snap.running = true; } return send(res, 200, snap); }
     if (p === '/api/skills' && req.method === 'GET') return send(res, 200, skills.snapshot());
     if (p.startsWith('/api/skills') && req.method === 'POST') {
@@ -2534,7 +2544,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/agents' && req.method === 'POST') {
       const body = await readBody(req);
       let a;
-      try { a = cleanAgent(body, newAgentId()); } catch (e) { return send(res, 400, { error: e.message }); }
+      try { a = cleanAgent(body, newAgentId()); } catch (e) { return send(res, 400, { error: e.message, needRoot: e.needRoot }); }
       CONFIG.agents.push(a);
       saveConfig(); reloadAgents(); harness.docs(); agentsChanged();
       return send(res, 200, { ok: true, id: a.id });
@@ -2633,7 +2643,7 @@ const server = http.createServer(async (req, res) => {
       } else {
         const body = await readBody(req);
         let a;
-        try { a = cleanAgent(body, m0[1]); } catch (e) { return send(res, 400, { error: e.message }); }
+        try { a = cleanAgent(body, m0[1]); } catch (e) { return send(res, 400, { error: e.message, needRoot: e.needRoot }); }
         { const old = CONFIG.agents.find((x) => x.id === m0[1]) || {}; // 資料表、文件資料夾屬於成員，在自己的區塊新增／刪除；表單沒送就保留
           if (body.dataSources === undefined && (old.dataSources || []).length) a.dataSources = old.dataSources;
           if (body.docFolders === undefined && (old.docFolders || []).length) a.docFolders = old.docFolders; }

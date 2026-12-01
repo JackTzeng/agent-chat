@@ -210,6 +210,10 @@ const fs = require('fs'); let inp = ''; process.stdin.on('data', (d) => (inp += 
   await J('/api/chat/asst', 'POST', { text: 'USP 665 萃取' });
   const p2 = await waitFor(() => { const l = fs.readFileSync(log, 'utf8').trim().split('\n'); const x = JSON.parse(l.at(-1)).prompt; return /TABLE-RULE/.test(x) && x; }, 'table rule prompt');
   assert.ok(!/RULE-TEXT/.test(p2)); assert.match(p2, /USP_665_/);
+  // 🔐 白名單 API：密碼錯就不加
+  assert.ok((await J('/api/allowed-roots')).roots.some((r) => r.from === 'default'));
+  assert.equal((await call('/api/allowed-roots', 'POST', { path: lib.top, password: 'wrong' })).status, 403);
+  assert.ok((await J('/api/allowed-roots', 'POST', { path: lib.top, password: 'docs-test-password-long' })).roots.some((r) => r.from === 'web'));
   // 🧰 能力一覽 API
   const cap = (await J('/api/capabilities?agent=asst')).report;
   assert.equal(cap.name, '助理'); assert.ok(cap.data.some((d) => /文件資料夾：USP/.test(d.name)));
