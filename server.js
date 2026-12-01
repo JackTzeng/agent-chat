@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.48.1';
+const VERSION = '3.49.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -20,6 +20,7 @@ const todoLib = require('./todo');
 const docsLib = require('./docs');
 const caps = require('./caps');
 const capview = require('./capview');
+const toolsLib = require('./tools');
 const harnessLib = require('./harness');
 const { createSecurity, inside, isProtectedEnvKey } = require('./security');
 
@@ -614,16 +615,16 @@ function capabilityReport(a) {
   const cs = cliStatus.snapshot(), mm = (cs.members || []).find((m) => m.id === a.id), sk = (skills.snapshot().members || []).find((m) => m.id === a.id);
   const L = CONFIG.line || {}, t = a.telegram || {};
   const tg = [t.prefix ? '主 bot 前綴 ' + t.prefix : '', t.botToken ? '專屬 bot' + (t.groups ? '（含群組）' : '') : ''].filter(Boolean).join('、');
-  return capview.build(a, { ...actionFacts(a), caps: caps.of(a), sources, docs, folders: (a.extraDirs || []).map((d) => ({ path: d.path, mode: d.mode })), permission: perm,
+  return capview.build(a, { ...actionFacts(a), tools: tools.list(a.id).map((t) => ({ name: t.name, params: t.def.params, approve: t.def.approve, errors: t.errors })), caps: caps.of(a), sources, docs, folders: (a.extraDirs || []).map((d) => ({ path: d.path, mode: d.mode })), permission: perm,
     agyReadNoFiles: a.engine === 'agy' && agy.access(a) === 'read' && (isTodoKeeper(a) || !!a.brief),
     mcp: mm ? { servers: mm.servers || [], note: mm.note || '' } : { servers: [], note: cs.at ? '' : '還沒檢查過：到「🧰 CLI 狀態」按重新檢查' },
     skills: sk ? { skills: sk.skills || [], note: sk.note || '' } : null,
     line: { group: L.groupAgentId === a.id, dm: L.agentId === a.id }, telegram: tg ? '📱 Telegram：' + tg : '' });
 }
 // 🧰 告訴它能寫什麼、系統收不收，問同一個判斷（capview.allowAction）：群組那一輪不收排程，就不提排程
-const actionFacts = (agent) => ({ todoKeeper: isTodoKeeper(agent), handoffTargets: allowedTargets(agent), canUrgent: canUrgent(agent) });
+const actionFacts = (agent) => ({ todoKeeper: isTodoKeeper(agent), handoffTargets: allowedTargets(agent), canUrgent: canUrgent(agent), hasTools: tools.names(agent.id).length > 0 });
 const allowAction = (agent, key, opts) => capview.allowAction(agent, key, opts, actionFacts(agent));
-function fullHeader(agent, opts) { return (opts.taskId ? tasks.promptHeader(agent, opts) : freeHeader(agent)) + (allowAction(agent, 'schedule', opts) ? '\n' + timers.promptHint() : ''); }
+function fullHeader(agent, opts) { const th = allowAction(agent, 'tool', opts) ? tools.promptHint(agent.id) : ''; return (opts.taskId ? tasks.promptHeader(agent, opts) : freeHeader(agent)) + (allowAction(agent, 'schedule', opts) ? '\n' + timers.promptHint() : '') + (th ? '\n' + th : ''); }
 function dedupHeader(agent, opts, key) {
   const full = fullHeader(agent, opts), every = headerRefresh();
   const hash = require('crypto').createHash('sha1').update(full).digest('hex').slice(0, 12);
@@ -1391,6 +1392,8 @@ function startRun(agent, userText, opts = {}) {
     // 🧩【安裝 Skill】→ 建立安裝申請（等使用者核准，不會自動安裝）
     if (replyText && !run.stopped && allowAction(agent, 'skill', opts)) guard('Skill 安裝申請', () => { for (const r of skills.fromReply(agent, replyText))
       emit({ kind: 'tool', text: r.error ? '🧩 Skill 安裝申請沒有送出：' + r.error : '🧩 已送出 Skill 安裝申請 #' + r.id + '（' + r.source + ' → ' + r.targetLabel + '），下載檢查後等使用者核准' }); });
+    if (replyText && !run.stopped && run.outcome === 'ok' && allowAction(agent, 'tool', opts)) guard('工具申請', () => { for (const r of tools.fromReply(agent, replyText, opts.via || 'web'))
+      emit({ kind: 'tool', text: r.ok ? '🧩 已申請工具「' + r.job.tool + '」#' + r.job.id + (r.job.status === 'wait' ? '，等管理者核准（網頁左下「🧩 工具工作」、Telegram /tool）' : '，已排隊') : '🧩 工具申請沒有送出（' + r.name + '）：' + r.error }); });
     if (replyText && !run.stopped && allowAction(agent, 'schedule', opts)) guard('排程建議', () => { for (const r of timers.collect(agent, replyText, opts.taskId || null))
       emit({ kind: 'tool', text: r.error ? '⏰ 排程建議沒有送出：' + r.error : '⏰ 已送出排程建議（' + timers.describe(r.proposal) + '），等你在「排程」核准' }); });
     // 📋 網頁對話的待辦管家：模型寫的【待辦】動作行，由系統（以管理員／主管身分）檢查後寫進 Google Sheet，結果附在這一輪後面
@@ -1819,6 +1822,10 @@ const cliStatus = cliStatusLib.create({ getBin, run: runCapture, agents: () => A
 const skills = skillsLib.create({ DATA_DIR, state, saveState: () => saveState(), broadcast: (e) => broadcast(e), hooks,
   agents: () => AGENTS.filter((a) => !a.blocked), agentById, teams: () => CONFIG.teams, teamById,
   findAgentByName: (n) => AGENTS.find((a) => a.name === n || a.name.toLowerCase() === String(n).toLowerCase()) });
+// 🧩 工具模組：成員申請、你核准、背景執行、跑完通知（定義屬於成員：data/members/<id>/tools）
+const tools = toolsLib.create({ state, saveState: () => saveState(), broadcast: (e) => broadcast(e), hooks, security, proctree,
+  toolDirOf: (id) => path.join(memberDir(id), 'tools'), agentById, dispatch: (a, t, o) => dispatch(a, t, o), logExchange, appendAudit,
+  redact: (t) => security.redact(t, secretList()), decodeOutput, safeEnv: () => security.safeEnvironment() });
 
 let probing = false;
 async function probeUsage() {
@@ -2497,6 +2504,20 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { records: readAudit(m0[1], Math.min(200, Number(url.searchParams.get('limit')) || 50)) });
     }
     if (p === '/api/usage' && req.method === 'GET') return send(res, 200, usageSnapshot());
+    // 🧩 工具：成員自己的工具定義（只能在網頁設定）＋工具工作（核准、拒絕、取消）
+    if ((m0 = p.match(/^\/api\/agents\/([\w-]+)\/tools(?:\/([^/]+))?$/))) {
+      const ag = agentById(m0[1]); if (!ag) return send(res, 404, { error: '找不到這位成員' });
+      try {
+        if (req.method === 'GET' && !m0[2]) return send(res, 200, { tools: tools.list(ag.id).map((t) => ({ name: t.name, text: t.text, errors: t.errors, params: t.def.params, approve: t.def.approve })) });
+        if (req.method === 'PUT' && !m0[2]) { const b = await readBody(req); const name = tools.save(ag.id, b.name, b.oldName, b.text); agentsChanged(); return send(res, 200, { ok: true, name }); }
+        if (req.method === 'DELETE' && m0[2]) { tools.remove(ag.id, decodeURIComponent(m0[2])); agentsChanged(); return send(res, 200, { ok: true }); }
+      } catch (e) { return send(res, 400, { error: e.message, needRoot: e.needRoot }); }
+    }
+    if (p === '/api/tool-jobs' && req.method === 'GET') return send(res, 200, tools.snapshot());
+    if ((m0 = p.match(/^\/api\/tool-jobs\/(\d+)\/(approve|reject|cancel)$/)) && req.method === 'POST') {
+      try { const j = m0[2] === 'approve' ? tools.approve(m0[1], '你（網頁）') : m0[2] === 'reject' ? tools.reject(m0[1], '你（網頁）') : tools.cancel(m0[1], '你（網頁）'); return send(res, 200, { ok: true, job: j }); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
     // 🧰 能力一覽：一位成員實際能用什麼（資料、動作行、CLI 權限／MCP／Skill）＋人設與實際的落差
     if (p === '/api/capabilities' && req.method === 'GET') {
       const list = CONFIG.agents.map((x) => ({ id: x.id, name: x.name, avatar: x.avatar }));
@@ -2956,7 +2977,7 @@ async function refCtx(agent, text, meta = {}) {
 }
 const todoBook = todoLib.create({ config: CONFIG, saveConfig: () => saveConfig(), sourceProfile: (n, agent) => { const t = sourceProfileText(n, agent && agent.id); return t ? todoLib.parseSourceProfile(t.text) : null; } });
 const lineBot = lineLib.create({ outbox, todo: todoBook, logExchange, feedback: addFeedback, groupRisk, redact: (t) => reporter.redact(t), config: CONFIG, state, saveState: () => saveState(), saveConfig: () => saveConfig(), hooks, broadcast: (e) => broadcast(e),
-  agentById, agents: AGENTS, dispatch, stopRun, resetAgent, timers, proctree, ROOT, refCtx });
+  agentById, agents: AGENTS, dispatch, stopRun, resetAgent, timers, proctree, ROOT, refCtx, tools });
 lineBotRef = lineBot;
 // 📄 v3.30 遷移（只做一次）：會對外的 bot（有待辦清單能力、唯讀資料表，或接了 LINE）把行為設定集中到一份 .md
 if (!CONFIG.mdMigrated) {
@@ -3039,6 +3060,7 @@ hooks.on('done', (e) => { if (e.outcome && e.outcome !== 'ok') return; try { aft
 setInterval(syncAgentMds, Number(process.env.AGENT_MD_POLL_MS) || 3000).unref();
 const tgCtx = {
   maint: () => maintRef,
+  tools: () => tools,
   feedback: { all: () => allFeedback(), set: (id, st, note) => setFeedbackStatus(id, st, note) },
   config: CONFIG, agents: AGENTS, agentById, hooks, runs, state, saveState, saveConfig, broadcast,
   dispatch, userSend, stopRun, resetAgent, maxHops, usageSnapshot, tasks, interject,
@@ -3053,6 +3075,7 @@ outbox.start();
 
 // code 75 = 請啟動器重新啟動（一鍵更新／重啟）
 const shutdown = (code) => {
+  try { tools.stopAll(); } catch {} // 🧩 執行中的工具工作標成中斷
   try { saveState(); } catch {}
   queueFrozen = true; // 排隊的訊息已經存好，下面的停止不會把它清掉
   for (const id of runs.keys()) stopRun(id);

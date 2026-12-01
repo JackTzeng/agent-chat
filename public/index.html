@@ -369,6 +369,7 @@ let RULE_EX = {}; // 📊 判讀規則範例（templates/rules）
 let FB_COUNTS = null; // 🐞 錯誤回報各狀態件數（有回報才在側邊欄顯示）
 let FB_FILTER = 'todo';
 let MD_BADGE = 0; // 📝 待核准的設定檔修改提案數
+let TOOL_ST = { pending: 0, running: 0, any: false }; // 🧩 工具工作
 let OUTBOX_N = 0; // 📮 暫時送不出去、等著重送的通知數（0 就不顯示）
 let TIMER_BADGE = 0; // 待核准的排程建議數 // 有新版本時，側邊欄的「⬆️ 更新」顯示「新」
 
@@ -377,7 +378,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.48.1'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.49.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1087,6 +1088,9 @@ async function openAgentForm(id) {
         <label style="margin-top:10px;display:block">📚 這位成員的文件資料夾</label>
         <div id="f_doclist" class="tpl"></div>
         <div class="sk-row"><button type="button" id="f_doc_add">＋ 新增文件資料夾</button><span class="help">Agent Chat 用你的帳號唯讀讀資料夾裡的文件，依問題附相關段落給它。資料夾要先加在下面的「額外可以存取的資料夾」（唯讀即可）。</span></div>
+        <label style="margin-top:10px;display:block">🧩 這位成員的工具</label>
+        <div id="f_toollist" class="tpl"></div>
+        <div class="sk-row"><button type="button" id="f_tool_add">＋ 新增工具</button><span class="help">讓它申請執行本機工具（例如影片轉逐字稿），你核准後在背景跑、跑完通知它；適合一輪對話等不了的長時間工作。</span></div>
       </div>
       <div class="field full">
         <label>🔧 維運：它負責照顧哪些成員（選填）</label>
@@ -1288,7 +1292,15 @@ async function openAgentForm(id) {
       renderDocList();
     }));
   };
-  renderSrcList(); renderDocList();
+  const renderToolList = async () => {
+    if (!editing) { $('f_toollist').innerHTML = '<span class="help">先儲存成員，才能新增它的工具。</span>'; return; }
+    let R; try { R = await api('/api/agents/' + encodeURIComponent(id) + '/tools'); } catch { R = { tools: [] }; }
+    $('f_toollist').innerHTML = R.tools.length ? R.tools.map((t) => `<div class="sk-row" style="margin:2px 0"><b>${esc(t.name)}</b><span class="help">${t.errors.length ? '⚠️ ' + esc(t.errors[0]) : '參數：' + esc(t.params.join('、') || '沒有') + (t.approve ? '｜每次核准' : '｜不用核准')}</span><button type="button" data-tooledit="${esc(t.name)}">✏️ 編輯</button><button type="button" data-tooldel="${esc(t.name)}">刪除</button></div>`).join('') : '<span class="help">（還沒有）</span>';
+    document.querySelectorAll('[data-tooledit]').forEach((b) => (b.onclick = () => openToolForm(id, b.dataset.tooledit, { onSaved: renderToolList })));
+    document.querySelectorAll('[data-tooldel]').forEach((b) => (b.onclick = async () => { if (!confirm('刪除工具「' + b.dataset.tooldel + '」？（定義會備份）')) return; try { await api('/api/agents/' + encodeURIComponent(id) + '/tools/' + encodeURIComponent(b.dataset.tooldel), { method: 'DELETE' }); } catch (e) { toast(e.message); } renderToolList(); }));
+  };
+  renderSrcList(); renderDocList(); renderToolList();
+  $('f_tool_add').onclick = () => (editing ? openToolForm(id, null, { onSaved: renderToolList }) : toast('先儲存成員'));
   $('f_src_add').onclick = () => (editing ? openSourceForm(null, { agentId: id, onSaved: renderSrcList }) : toast('先儲存成員'));
   $('f_doc_add').onclick = () => (editing ? openDocForm(null, { agentId: id, onSaved: renderDocList }) : toast('先儲存成員'));
   if ($('f_md_on')) $('f_md_on').onclick = async () => { try { const r = await api('/api/agents/' + id + '/md', { method: 'POST', body: '{}' }); toast('📄 已建立 ' + r.file); openAgentForm(id); } catch (e) { toast(e.message); } };
@@ -1899,6 +1911,7 @@ function renderUsage() {
     '<div class="ulink" id="rootLine" title="成員可以存取哪些資料夾（白名單）">🔐 白名單</div>' +
     '<div class="ulink" id="capLine" title="每位成員實際能用什麼：系統準備的資料、能寫的動作行、CLI 權限、MCP、Skill，落差用 ⚠️ 標出">🧰 能力一覽</div>' +
     (FB_COUNTS && FB_COUNTS.total ? '<div class="ulink" id="fbLine" title="LINE／Telegram 使用者說的「錯誤回報」：列表、標記處理狀態">🐞 錯誤回報' + (FB_COUNTS.open + FB_COUNTS.doing ? ' <span class="hn-dot">' + (FB_COUNTS.open + FB_COUNTS.doing) + '</span>' : '') + '</div>' : '') +
+    (TOOL_ST.any ? '<div class="ulink" id="toolLine" title="成員申請的工具工作：核准、看進度、取消">🧩 工具工作' + (TOOL_ST.pending ? ' <span class="hn-dot">' + TOOL_ST.pending + '</span>' : TOOL_ST.running ? '（執行中）' : '') + '</div>' : '') +
     (MD_BADGE ? '<div class="ulink" id="mdLine" title="維修工程師提出的設定檔修改，核准後才會寫入">📝 待核准修改 <span class="hn-dot">' + MD_BADGE + '</span></div>' : '') +
     '<div class="ulink" id="repLine" title="出問題時產生一個回報檔，帶給 Claude 排查">🐞 問題回報</div>' +
     '<div class="ulink" id="pwLine" title="修改登入網頁用的管理密碼">🔑 修改密碼</div>' +
@@ -1910,6 +1923,7 @@ function renderUsage() {
   if ($('outboxLine')) $('outboxLine').onclick = () => openOutbox();
   $('repLine').onclick = () => openReport();
   if ($('mdLine')) $('mdLine').onclick = () => openMdProposals();
+  if ($('toolLine')) $('toolLine').onclick = () => openToolJobs();
   if ($('fbLine')) $('fbLine').onclick = () => openFeedback();
   $('capLine').onclick = () => openCapabilities();
   $('rootLine').onclick = () => openAllowedRoots();
@@ -2123,6 +2137,7 @@ function connectEvents() {
     if (ev.kind === 'task') { loadTasks(); return; }
     if (ev.kind === 'harness' || ev.kind === 'harness-run') { loadHarness(ev.kind === 'harness-run'); return; }
     if (ev.kind === 'mdprop') { refreshMdBadge(); if (modalShowing('md_close')) openMdProposals(); return; }
+    if (ev.kind === 'tool-jobs') { refreshToolBadge(); if (modalShowing('tj_close')) openToolJobs(); return; }
     if (ev.kind === 'outbox') { refreshOutbox(); return; }
     if (ev.kind === 'timers') { refreshTimerBadge(); if (modalShowing('tmr_list')) openTimers(true); return; }
     if (ev.kind === 'update-available') { if (!UPD_BADGE) { UPD_BADGE = true; renderUsage(); } return; }
@@ -2157,6 +2172,7 @@ async function init() {
   // 伺服器定期在背景檢查更新，有新版就在側邊欄提示
   refreshTimerBadge();
   refreshMdBadge();
+  refreshToolBadge();
   refreshFbBadge();
   loadLineStatus();
   refreshOutbox();
@@ -2654,6 +2670,7 @@ async function openCapabilities(id) {
     ${table(['資料', '什麼時候附', '備註'], r.data.map((d) => row([esc(d.name), esc(d.when), esc(d.note)])))}
     <h3 class="sk-h">② 它能寫的動作行（系統執行）</h3>
     ${table(['動作行', '系統做什麼', '在哪裡會執行', '有沒有告訴它'], r.actions.map((x) => row([esc(x.label), esc(x.what), esc(x.runs), x.warn ? '⚠️ ' + esc(x.warn) : esc(x.told)])))}
+    ${(r.tools || []).length ? `<h3 class="sk-h">🧩 工具</h3>${table(['工具', '參數', '核准'], r.tools.map((t) => row([esc(t.name) + (t.ok ? '' : ' ⚠️'), esc(t.params.join('、') || '（沒有）'), t.approve ? '每次' : '不用'])))}` : ''}
     <h3 class="sk-h">③ CLI 本身</h3>
     ${table(['項目', '狀態'], [row(['引擎', esc(r.cli.engine)]), row(['權限', esc(r.cli.permission)]), row(['檔案', esc(r.cli.read)]),
       row(['MCP', mcp ? (mcp.servers.length ? esc(mcp.servers.join('、')) : '（沒有）') + (mcp.note ? ' <span class="help">' + esc(mcp.note) + '</span>' : '') : '—']),
@@ -2845,6 +2862,62 @@ async function openFeedback() {
 }
 
 // ---------- 📝 設定檔修改提案（維修工程師提出，你核准才寫入）----------
+async function refreshToolBadge() { try { const r = await api('/api/tool-jobs'); const st = { pending: r.pending, running: r.running, any: r.jobs.length > 0 }; if (JSON.stringify(st) !== JSON.stringify(TOOL_ST)) { TOOL_ST = st; renderUsage(); } } catch {} }
+// 🧩 工具工作：成員申請 → 你核准 → 背景執行 → 跑完通知它
+async function openToolJobs() {
+  let R; try { R = await api('/api/tool-jobs'); } catch (e) { toast(e.message); return; }
+  const ST = { wait: '⏳ 等你核准', queued: '🕒 排隊中', running: '▶️ 執行中', done: '✅ 完成', failed: '❌ 失敗', cancelled: '🛑 已取消', rejected: '🚫 不執行', interrupted: '⚠️ 中斷' };
+  const dur = (j) => { if (!j.startedAt) return ''; const m = Math.round(((j.endedAt || Date.now()) - j.startedAt) / 60000); return m < 1 ? '不到 1 分鐘' : m + ' 分鐘'; };
+  openModal(`<h2>🧩 工具工作</h2>
+    <p class="lead">成員用【工具】申請執行本機工具，你核准後在背景跑，跑完自動通知它。也可以在 Telegram 傳 <code>/tool</code>、LINE 一對一回「核准工具 編號」。</p>
+    <div class="hn-list">${R.jobs.map((j) => `<div class="hn-item"><div class="grow" style="white-space:normal">
+      <b>#${j.id} ${esc(j.agentName)}「${esc(j.tool)}」</b>　${ST[j.status] || esc(j.status)}${dur(j) ? '｜' + dur(j) : ''}<span class="help">｜${fmtTime(j.createdAt)}</span>
+      <small>${esc(Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜'))}</small>
+      ${j.error ? `<small style="color:#e5484d">${esc(j.error)}</small>` : ''}${(j.results || []).length ? `<small>結果：${esc(j.results.join('、'))}</small>` : ''}
+      ${(j.tail || []).length && ['running', 'failed', 'done'].includes(j.status) ? `<details><summary style="font-size:12px;cursor:pointer">輸出（最後 ${j.tail.length} 行）</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto">${esc(j.tail.join('\n'))}</pre></details>` : ''}
+      <div class="sk-row" style="margin-top:4px">${j.status === 'wait' ? `<button class="primary" data-tj="${j.id}" data-act="approve">核准</button><button data-tj="${j.id}" data-act="reject">不要</button>` : ''}${['queued', 'running'].includes(j.status) ? `<button data-tj="${j.id}" data-act="cancel">取消</button>` : ''}</div>
+    </div></div>`).join('') || '<p class="help">還沒有工具工作。</p>'}</div>
+    <div class="modal-actions"><span class="spacer"></span><button id="tj_close">關閉</button></div>`);
+  $('modal').classList.add('wide');
+  $('tj_close').onclick = closeModal;
+  document.querySelectorAll('[data-tj]').forEach((b) => (b.onclick = async () => {
+    if (b.dataset.act === 'cancel' && !confirm('取消 #' + b.dataset.tj + '？執行中的會被停止。')) return;
+    try { await api('/api/tool-jobs/' + b.dataset.tj + '/' + b.dataset.act, { method: 'POST', body: '{}' }); } catch (e) { toast(e.message); }
+    openToolJobs();
+  }));
+}
+// 🧩 工具定義（屬於成員）
+const TOOL_EX = ['指令: C:\\路徑\\.venv\\Scripts\\python.exe', '參數: -m 模組.cli youtube {網址} --process --model {模型} --language zh', '工作資料夾: C:\\路徑\\專案',
+  '規則: 網址=https://(www\\.)?(youtube\\.com/watch\\?v=|youtu\\.be/)[\\w-]{6,}[^\\s]*', '選項: 模型=tiny|small|large-v3-turbo', '預設: 模型=small',
+  '逾時（分鐘）: 240', '同時執行: 1', '核准: 每次', '結果資料夾: C:\\路徑\\輸出', '鎖定: 模組', '完成後通知成員: 是', '- 給成員的說明：什麼時候用這個工具、跑完怎麼讀結果'].join('\n');
+async function openToolForm(agentId, name, { onSaved, draft } = {}) {
+  let R; try { R = await api('/api/agents/' + encodeURIComponent(agentId) + '/tools'); } catch (e) { toast(e.message); return; }
+  const cur = name ? R.tools.find((t) => t.name === name) : null;
+  openModal2(`<h2>🧩 ${cur ? '編輯工具「' + esc(name) + '」' : '新增工具'}</h2>
+    <p class="lead">成員可以申請執行這個工具；指令、固定參數、資料夾都寫死在這裡，<b>成員只能填 {參數} 的值</b>，每個值都要符合規則。</p>
+    <div class="field"><label>名稱（成員申請時用這個名字）</label><input id="tf_name" value="${esc(name || '')}" maxlength="20" placeholder="例如：影片研究"></div>
+    <div class="field full"><label>定義</label><div class="sk-row"><button type="button" id="tf_ex">＋ 從範例開始</button><span class="help">指令、參數、工作資料夾、規則／選項、預設、逾時、同時執行、核准（每次／不用）、結果資料夾、鎖定、完成後通知成員；其他文字是給成員的說明</span></div>
+      <textarea id="tf_text" rows="14" style="font-family:monospace">${esc(cur ? cur.text : '')}</textarea></div>
+    ${cur && cur.errors.length ? `<div class="sk-bad">⚠️ ${cur.errors.map(esc).join('<br>⚠️ ')}</div>` : ''}
+    <p class="help">存在 data/members/成員/tools/名稱.md。指令檔與工作資料夾要在白名單內；🔒 核准時記下程式檔指紋，被改過就不執行。</p>
+    <div class="modal-actions"><span class="spacer"></span><button id="tf_cancel">取消</button><button class="primary" id="tf_save">儲存</button></div>`);
+  $('tf_cancel').onclick = closeModal2;
+  $('tf_ex').onclick = () => { if ($('tf_text').value.trim() && !confirm('用範例取代目前的內容？')) return; $('tf_text').value = TOOL_EX; };
+  if (draft) { $('tf_name').value = draft.name; $('tf_text').value = draft.text; }
+  $('tf_save').onclick = async () => {
+    const d = { name: $('tf_name').value.trim(), oldName: name || '', text: $('tf_text').value };
+    const put = () => api('/api/agents/' + encodeURIComponent(agentId) + '/tools', { method: 'PUT', body: JSON.stringify(d) });
+    const ok = (r) => { toast('✅ 已儲存工具「' + r.name + '」'); closeModal2(); if (onSaved) onSaved(r.name); };
+    try { ok(await put()); }
+    catch (e) {
+      if (!(e.data && e.data.needRoot)) return toast(e.message);
+      // 白名單視窗會蓋掉這個表單：加好後直接再存一次；失敗就把剛剛填的內容放回表單
+      const added = await askAllowRoot(e.data.needRoot);
+      if (added) { try { return ok(await put()); } catch (e2) { toast(e2.message); } }
+      openToolForm(agentId, name, { onSaved, draft: d });
+    }
+  };
+}
 async function refreshMdBadge() { try { const n = (await api('/api/md-proposals')).proposals.length; if (n !== MD_BADGE) { MD_BADGE = n; renderUsage(); } } catch {} }
 async function openMdProposals() {
   let P; try { P = (await api('/api/md-proposals')).proposals; } catch (e) { toast(e.message); return; }

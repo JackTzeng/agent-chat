@@ -681,6 +681,32 @@ Skill 是給成員的「工作說明書＋工具包」（例如設計審美、PD
 - 移除會搬到 Agent Chat 的 `data/skills-trash`，可以找回
 - 目前只支援 Claude 成員；Codex、agy 的 Skill 只顯示
 
+## 🧩 工具模組（讓成員申請跑本機的長時間工具）
+有些工作一輪對話等不了，例如把一支兩小時的影片轉成逐字稿再產生報告。你可以把電腦上已經裝好的工具（例如一個 Python 專案）定義成「工具」，交給某位成員申請使用：
+
+1. 成員設定 →「🧩 這位成員的工具」→「＋ 新增工具」→「＋ 從範例開始」，照自己的工具改：
+   ```
+   指令: C:\路徑\專案\.venv\Scripts\python.exe
+   參數: -m 模組.cli youtube {網址} --process --model {模型} --language zh
+   工作資料夾: C:\路徑\專案
+   規則: 網址=https://(www\.)?(youtube\.com/watch\?v=|youtu\.be/)[\w-]{6,}[^\s]*
+   選項: 模型=tiny|small|large-v3-turbo
+   預設: 模型=small
+   逾時（分鐘）: 240
+   同時執行: 1
+   核准: 每次
+   結果資料夾: C:\路徑\專案\輸出
+   鎖定: 模組
+   完成後通知成員: 是
+   - 給成員的說明：什麼時候用、跑完怎麼讀結果
+   ```
+   指令檔與工作資料夾要在白名單內；不在的話儲存時會問你要不要加（輸入登入密碼）。
+2. 成員在回覆裡寫 `【工具】名稱｜網址=…`，系統檢查參數後建立一筆「等核准」的工作。
+3. 你在左下「🧩 工具工作」（或 Telegram `/tool 編號 ok`、管理者 LINE 一對一「核准工具 編號」）核准 → 背景執行，可以看最後幾行輸出、取消。
+4. 跑完系統把結果位置交給成員，它接著整理重點告訴你；失敗、逾時、取消會通知你，不會交給成員。
+
+安全設計：指令、固定參數、資料夾都寫死在定義裡，AI 只能填 `{參數}` 的值，而且每個值都要整段符合「規則」或「選項」；不經過 shell。核准時記下指令檔與「鎖定」範圍裡程式檔的指紋，開始前再比一次，被改過就不跑。LINE 群組與同事一對一的對話不能申請工具。Agent Chat 重新啟動時，跑到一半的工作標成「中斷」。
+
 ## 📮 通知補送（送不出去會自動重送）
 
 LINE／Telegram 暫時送不出去（網路斷線、對方伺服器出錯、送太快）的訊息，會先存在 `data/state.json` 的 outbox，系統自動重送（30 秒、1 分、2 分……最長每小時一次），程式重新啟動也不會丟。同一個對象照順序送；超過 12 小時還送不出去就放棄。token 錯誤、bot 被封鎖、LINE 本月推播額度用完這類問題重送也沒用，不會放進來，照原本方式顯示錯誤。
@@ -725,6 +751,7 @@ localsettings.js 讀取你的 local-settings.txt
 proctree.js      關子程式時連整串一起關（避免殘留的 CLI 佔記憶體）
 agy.js           Google Antigravity（agy）：參數、權限對應、stream-json 解析
 timers.js        ⏰ 排程（data/timers.json、data/timer-runs.jsonl）
+tools.js         🧩 工具模組：成員申請本機長時間工具、核准後背景執行、跑完交回成員
 outbox.js        📮 通知補送：LINE／Telegram 暫時送不出去的訊息存起來、依序重送
 local-settings.example.txt  個人設定範本（複製成 local-settings.txt，不會進 git）
 public/          前端聊天介面（office.js 是辦公室畫面；vendor/ 裡是 Markdown 套件 marked、DOMPurify）

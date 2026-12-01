@@ -17,6 +17,7 @@ function actionPolicy(agent, h = {}) {
     mdProposal: { web: (a.maintains || []).length > 0, group: false },
     handoff: { web: (h.handoffTargets || []).length > 0, group: false },
     urgent: { web: !!h.canUrgent, group: false },
+    tool: { web: !!h.hasTools, group: false }, // 🧩 群組裡不能叫電腦跑工具
   };
 }
 const allowAction = (agent, key, opts, h) => { const p = actionPolicy(agent, h)[key]; return !!p && (isGroupTurn(opts) ? p.group : p.web); };
@@ -29,6 +30,7 @@ const ACTIONS = [
   { key: 'mdProposal', label: '【修改設定檔】', what: '變成修改提案，你核准才寫入', told: 'policy' },
   { key: 'handoff', label: '@同事 交接', what: '系統把回覆轉給同事', told: 'policy' },
   { key: 'urgent', label: '【緊急】插話', what: '中斷正在工作的同事', told: 'policy' },
+  { key: 'tool', label: '【工具】名稱｜參數=值', what: '申請執行本機工具：你核准後背景跑，跑完通知它', told: 'policy' },
 ];
 const where = (p) => (p.web && p.group ? '所有對話' : p.web ? '網頁、Telegram、管理者 LINE 一對一' : p.group ? '只有 LINE 群組' : '');
 
@@ -83,7 +85,9 @@ function build(agent, h = {}) {
   if (h.line && h.line.group) channels.push('💚 LINE 群組（同事一對一也由它回應）');
   if (h.line && h.line.dm) channels.push('💚 LINE 管理者一對一');
   if (h.telegram) channels.push(h.telegram);
-  return { id: a.id, name: a.name, kind: a.standalone ? '獨立成員' : '小組成員', data, actions, cli, channels, warnings };
+  const tools = (h.tools || []).map((t) => ({ name: t.name, params: t.params || [], approve: t.approve !== false, ok: !(t.errors || []).length, error: (t.errors || [])[0] || '' }));
+  for (const t of tools) if (!t.ok) warnings.push('工具「' + t.name + '」的設定有問題，成員看不到它：' + t.error);
+  return { id: a.id, name: a.name, kind: a.standalone ? '獨立成員' : '小組成員', data, actions, tools, cli, channels, warnings };
 }
 
 module.exports = { build, actionPolicy, allowAction, isGroupTurn, ACTIONS };

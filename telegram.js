@@ -40,6 +40,7 @@ const HELP =
   '/fb　🐞 還沒解決的錯誤回報；/fb 編號 看內容、/fb 編號 done 備註（已解決）、doing（處理中）、open（改回未處理）\n' +
   '/line　👤 LINE 使用者權限；/line 看名單、/line 編號 ok 核准、/line 編號 no 停用\n' +
   '/md　📝 維修工程師的設定檔修改提案；/md 編號 看內容、/md 編號 ok 核准、/md 編號 no 不採用\n' +
+  '/tool　🧩 成員申請的工具工作；/tool 編號 ok 核准、/tool 編號 no 不要、/tool 編號 stop 取消\n' +
   '/report 描述　🐞 產生問題回報檔傳給你（轉給 Claude 排查）\n' +
   '/update　⬆️ 檢查更新，有新版就更新並重新啟動\n' +
   '/restart　🔄 重新啟動伺服器\n' +
@@ -509,6 +510,14 @@ exports.start = function start(ctx) {
     for (const id of pushRecipients()) await say(id, icon + ' 排程「' + timer.name + '」（' + (agent ? agent.name : '') + '）' + (status === 'failed' ? '失敗' : '') + '：\n' + summary +
       '\n\n想看完整內容就切到 ' + (agent ? agent.name : '那位成員') + '（/to ' + (agent ? agent.name : '') + '），或傳 /timers 看所有排程');
   });
+  // 🧩 工具工作：有人申請（等你核准）、跑完或失敗都通知
+  listen('tool-job', async ({ job: j, event }) => {
+    const ps = Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜');
+    if (event === 'request' && j.status === 'wait') { for (const id of pushRecipients()) await say(id, '🧩 ' + j.agentName + ' 申請執行工具「' + j.tool + '」#' + j.id + '：\n' + ps + '\n\n核准請傳 /tool ' + j.id + ' ok，不要請傳 /tool ' + j.id + ' no（核准後在背景執行，可能要很久）'); return; }
+    if (event !== 'end' || j.status === 'rejected') return;
+    const icon = { done: '✅', failed: '❌', cancelled: '🛑', interrupted: '⚠️' }[j.status] || '🧩';
+    for (const id of pushRecipients()) await say(id, icon + ' 工具「' + j.tool + '」#' + j.id + '（' + j.agentName + '）' + ({ done: '完成', failed: '失敗', cancelled: '已取消', interrupted: '中斷' }[j.status] || j.status) + (j.error ? '：' + j.error : '') + ((j.results || []).length ? '\n結果：' + j.results.join('\n') : ''));
+  });
   listen('md-proposal', async ({ proposal: p }) => {
     for (const id of pushRecipients()) await say(id, '📝 ' + p.byName + ' 提出修改提案 #' + p.id + '：' + p.file + '（＋' + p.add + ' －' + p.del + ' 行）' + (p.reason ? '\n原因：' + p.reason : '') +
       '\n\n' + p.diff + '\n\n核准請傳 /md ' + p.id + ' ok，不要請傳 /md ' + p.id + ' no（核准後才會寫入，舊版會備份）');
@@ -660,6 +669,15 @@ exports.start = function start(ctx) {
             if (!mm[2]) { const p = mt.full(mm[1]); return say(chatId, '📝 #' + p.id + ' ' + p.byName + '→' + p.file + (p.reason ? '\n原因：' + p.reason : '') + '\n\n改了這些：\n' + p.diff + '\n\n/md ' + p.id + ' ok 核准｜/md ' + p.id + ' no 不採用'); }
             const r = mt.resolve(mm[1], /^ok$/i.test(mm[2]), '你（Telegram）');
             return say(chatId, r.ok ? '✅ 已寫入 ' + r.proposal.file + '（舊版已備份），下一則訊息就生效' : '🚫 不採用修改提案 #' + r.proposal.id);
+          } catch (e) { return say(chatId, '⚠️ ' + e.message); }
+        }
+        case 'tool': {
+          const tl = ctx.tools && ctx.tools(); if (!tl) return say(chatId, '工具功能還沒啟動');
+          const mm = arg.trim().match(/^#?(\d+)\s+(ok|no|stop)$/i);
+          if (!mm) { const js = tl.snapshot().jobs.filter((j) => ['wait', 'queued', 'running'].includes(j.status)); return say(chatId, js.length ? '🧩 工具工作：\n' + js.map((j) => '#' + j.id + ' ' + j.agentName + '「' + j.tool + '」' + ({ wait: '等你核准', queued: '排隊中', running: '執行中' }[j.status]) + '｜' + Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜')).join('\n') + '\n\n/tool 編號 ok 核准、no 不要、stop 取消' : '目前沒有等待或執行中的工具工作'); }
+          try {
+            const r = /^ok$/i.test(mm[2]) ? tl.approve(mm[1], '你（Telegram）') : /^no$/i.test(mm[2]) ? tl.reject(mm[1], '你（Telegram）') : tl.cancel(mm[1], '你（Telegram）');
+            return say(chatId, /^ok$/i.test(mm[2]) ? '✅ 已核准 #' + r.id + '，開始排隊執行' : /^no$/i.test(mm[2]) ? '🚫 不執行 #' + r.id : '🛑 正在取消 #' + r.id);
           } catch (e) { return say(chatId, '⚠️ ' + e.message); }
         }
         case 'timers': {

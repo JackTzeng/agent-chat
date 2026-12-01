@@ -397,7 +397,7 @@ function create(ctx) {
     const p = people()[uid] || {};
     if (!p.name) { p.name = await profileName(uid).catch(() => ''); if (p.name) ctx.saveConfig(); }
     const name = p.name || '同事';
-    if (/^\/(new|stop|start)$/i.test(text) || /^(同意|核准|ok|不要|拒絕|取消|no|核准成員|拒絕成員|取消排程|刪除排程|取消提醒)\s*#?\d+$/i.test(text)) return say('🔒 這個指令只有管理者能用。');
+    if (/^\/(new|stop|start)$/i.test(text) || /^(同意|核准|ok|不要|拒絕|取消|no|核准成員|拒絕成員|取消排程|刪除排程|取消提醒|核准工具|拒絕工具|取消工具)\s*#?\d+$/i.test(text)) return say('🔒 這個指令只有管理者能用。');
     const sysSay = (msg, who) => { if (ctx.logExchange) ctx.logExchange(agent, '💬（LINE 一對一）' + (who || name) + '：' + text, msg); return say(msg); };
     const fb = FEEDBACK_RE.exec(text);
     if (fb) {
@@ -576,6 +576,10 @@ function create(ctx) {
     }
     if (/^\/new$/i.test(text)) return say(ctx.resetAgent(agent.id) ? '🆕 已開新對話' : '我正在工作，請先傳 /stop');
     if (/^\/stop$/i.test(text)) { ctx.stopRun(agent.id); return say('⏹ 已停止'); }
+    if ((mm = /^(核准工具|拒絕工具|取消工具)\s*#?(\d+)$/.exec(text)) && ctx.tools) {
+      try { const r = mm[1] === '核准工具' ? ctx.tools.approve(mm[2], '你（LINE 私聊）') : mm[1] === '拒絕工具' ? ctx.tools.reject(mm[2], '你（LINE 私聊）') : ctx.tools.cancel(mm[2], '你（LINE 私聊）');
+        return say(mm[1] === '核准工具' ? '✅ 已核准工具 #' + r.id + '，開始排隊執行' : mm[1] === '拒絕工具' ? '🚫 不執行工具 #' + r.id : '🛑 正在取消工具 #' + r.id); } catch (e) { return say('⚠️ ' + e.message); }
+    }
     if ((mm = /^(核准成員|拒絕成員|不核准成員|停用成員)\s*#?(\d+)$/.exec(text))) {
       try { const r = decidePerson(mm[2], mm[1] === '核准成員', '你（LINE 私聊）'); return say(r.status === 'ok' ? '✅ 已核准「' + (r.name || '這位') + '」，他在群組叫我就會處理' : '🚫 已停用「' + (r.name || '這位') + '」，之後他叫我也不理'); }
       catch (e) { return say('⚠️ ' + e.message); }
@@ -839,14 +843,24 @@ function create(ctx) {
   }
   function unpair() { cfg().allowedUserIds = []; ctx.saveConfig(); changed(); return status(); }
 
+  // 🧩 工具工作：通知管理者（LINE 一對一）；可以直接回「核准工具 N」
+  function onToolJob({ job: j, event }) {
+    if (!configured() || !allowed().length) return;
+    const ps = Object.entries(j.params || {}).map(([k, v]) => k + '=' + v).join('｜');
+    let msg = '';
+    if (event === 'request' && j.status === 'wait') msg = '🧩 ' + j.agentName + ' 申請執行工具「' + j.tool + '」#' + j.id + '：\n' + ps + '\n核准請回「核准工具 ' + j.id + '」，不要請回「拒絕工具 ' + j.id + '」';
+    else if (event === 'end' && j.status !== 'rejected') msg = ({ done: '✅', failed: '❌', cancelled: '🛑', interrupted: '⚠️' }[j.status] || '🧩') + ' 工具「' + j.tool + '」#' + j.id + ({ done: ' 完成', failed: ' 失敗', cancelled: ' 已取消', interrupted: ' 中斷' }[j.status] || '') + (j.error ? '：' + j.error : '');
+    if (msg) (async () => { for (const u of allowed()) await send(u, msg, null); })().catch((e) => note('通知管理者失敗：' + e.message));
+  }
   function start() {
     ctx.hooks.on('done', onDone);
     ctx.hooks.on('timer-alert', onTimerAlert);
+    ctx.hooks.on('tool-job', onToolJob);
     if (ctx.outbox) ctx.outbox.register('line', pushForOutbox);
     if (configured()) { startServer(); if (cfg().tunnel) startTunnel(); }
     const t = setTimeout(() => { syncOwnerRoles().catch((e) => note('同步管理者角色到 Google Sheet 失敗：' + e.message)); }, 3000); if (t.unref) t.unref();
   }
-  function stop() { if (ctx.outbox) ctx.outbox.unregister('line', pushForOutbox); ctx.hooks.off('done', onDone); ctx.hooks.off('timer-alert', onTimerAlert); stopTunnel(); stopServer(); }
+  function stop() { if (ctx.outbox) ctx.outbox.unregister('line', pushForOutbox); ctx.hooks.off('done', onDone); ctx.hooks.off('timer-alert', onTimerAlert); ctx.hooks.off('tool-job', onToolJob); stopTunnel(); stopServer(); }
 
   return { setWebPerson, syncOwnerRoles, start, stop, status, update, check, setupWebhook, newPairCode, unpair, startTunnel: () => { cfg().tunnel = true; ctx.saveConfig(); startTunnel(); return status(); },
     stopTunnel: () => { cfg().tunnel = false; ctx.saveConfig(); stopTunnel(); return status(); }, handleBody, port, groupAgent, peopleList, decidePerson, removePerson, setPersonDm, ownersList, removeOwner, identity, setPersonRole, migratePeople, ensureMigrated };
