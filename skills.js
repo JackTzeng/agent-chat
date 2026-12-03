@@ -108,7 +108,12 @@ function findSkills(files) {
     return { dir: d.dir, name: safeName(fm.name || path.posix.basename(d.dir) || ''), title: fm.name || path.posix.basename(d.dir), description: fm.description || '', files: inside };
   }).filter((s) => s.name);
 }
+const ALL = '*'; // 選擇卡的「全部安裝」
 function chooseSkill(skills, sp, want) {
+  if (want === ALL && !sp.sub && skills.length > 1) {
+    const seen = new Set();
+    return { all: skills.filter((s) => !seen.has(s.name) && seen.add(s.name)) };
+  }
   if (sp.sub) { const s = skills.find((x) => x.dir === sp.sub) || skills.find((x) => x.dir.endsWith('/' + sp.sub)); return s ? { skill: s } : { error: '這個路徑下找不到 SKILL.md：' + sp.sub }; }
   if (want) { const s = skills.find((x) => x.name === safeName(want) || path.posix.basename(x.dir) === want); if (s) return { skill: s }; }
   if (skills.length === 1) return { skill: skills[0] };
@@ -182,12 +187,13 @@ function create(ctx) {
 
   // 下載並整理成待核准的內容（存到暫存區，核准後才複製到正式位置）
   async function prepare(req, want) {
-    req.status = 'fetching'; req.error = null; changed();
+    req.status = 'fetching'; req.error = null; req.all = null; req.skipped = null; req.existing = null; changed();
     try {
       const files = await download(req.spec);
       const pick = chooseSkill(findSkills(files), req.spec, want || req.want);
       if (pick.error) throw new Error(pick.error);
       if (pick.choices) { req.status = 'choose'; req.choices = pick.choices; changed(); return req; }
+      if (pick.all) return prepareAll(req, pick.all);
       const sk = pick.skill, rv = review(sk);
       const dir = path.join(STAGE, String(req.id));
       fs.rmSync(dir, { recursive: true, force: true });
@@ -232,8 +238,10 @@ function create(ctx) {
       if (!t) throw new Error('找不到這個安裝位置');
       Object.assign(req, { targetKey: t.key, targetLabel: t.label, targetRoot: t.root });
     }
-    const src = path.join(STAGE, String(req.id)), dest = path.join(req.targetRoot, req.name);
+    const src = path.join(STAGE, String(req.id));
     if (!fs.existsSync(src)) throw new Error('暫存的檔案不見了，請重新下載');
+    if (req.all) return approveAll(req, replace, by);
+    const dest = path.join(req.targetRoot, req.name);
     if (fs.existsSync(dest)) {
       if (!replace) throw new Error('這裡已經有同名的 Skill「' + req.name + '」；要覆蓋請勾「取代現有的」');
       moveToTrash(dest, req.name);
@@ -254,6 +262,59 @@ function create(ctx) {
     changed();
     return req;
   }
+  // 📦 全部安裝：每個 Skill 各自檢查，有問題的跳過；全部放進同一個暫存區（暫存區/編號/名稱/…），一次核准
+  function stageSkill(sk, dir) {
+    for (const f of sk.files) {
+      const rel = sk.dir ? f.path.slice(sk.dir.length + 1) : f.path;
+      const dest = path.join(dir, ...rel.split('/'));
+      if (!dest.startsWith(dir + path.sep)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, f.data);
+    }
+  }
+  function prepareAll(req, list) {
+    const dir = path.join(STAGE, String(req.id));
+    fs.rmSync(dir, { recursive: true, force: true });
+    const items = [], skipped = [], files = [];
+    let bytes = 0, fileCount = 0;
+    for (const sk of list) {
+      const rv = review(sk);
+      if (rv.problems.length) { skipped.push({ name: sk.name, why: rv.problems.join('；') }); continue; }
+      stageSkill(sk, path.join(dir, sk.name));
+      items.push({ name: sk.name, title: sk.title, description: short(sk.description, 120) });
+      bytes += rv.bytes; fileCount += rv.fileCount;
+      for (const f of rv.files) files.push({ ...f, path: sk.name + '/' + f.path });
+    }
+    if (!items.length) throw new Error('沒有能安裝的 Skill：' + skipped.map((x) => x.name + '（' + x.why + '）').join('、'));
+    const scripts = files.filter((f) => f.script).map((f) => f.path);
+    Object.assign(req, { status: 'ready', all: items, skipped, name: null, title: '全部 ' + items.length + ' 個 Skill', description: items.map((x) => x.name).join('、'), dir: null,
+      review: { files: files.slice(0, 200), fileCount, bytes, scripts: scripts.slice(0, 50), scriptCount: scripts.length, problems: [] }, error: null, choices: null });
+    req.existing = items.filter((x) => fs.existsSync(path.join(req.targetRoot, x.name))).map((x) => x.name);
+    req.exists = req.existing.length > 0;
+    changed();
+    if (ctx.hooks) ctx.hooks.emit('skill-request', { req });
+    return req;
+  }
+  function approveAll(req, replace, by) {
+    const stage = path.join(STAGE, String(req.id));
+    const todo = req.all.filter((x) => replace || !fs.existsSync(path.join(req.targetRoot, x.name)));
+    if (!todo.length) throw new Error('這 ' + req.all.length + ' 個 Skill 這裡都已經有了；要覆蓋請勾「取代現有的」');
+    fs.mkdirSync(req.targetRoot, { recursive: true });
+    const installed = [];
+    for (const x of todo) {
+      const src = path.join(stage, x.name), dest = path.join(req.targetRoot, x.name);
+      if (!fs.existsSync(src)) continue;
+      if (fs.existsSync(dest)) moveToTrash(dest, x.name);
+      fs.cpSync(src, dest, { recursive: true, dereference: false });
+      installed.push(x.name);
+    }
+    fs.rmSync(stage, { recursive: true, force: true });
+    Object.assign(req, { status: 'installed', doneAt: Date.now(), by, installedPath: req.targetRoot, installed, kept: req.all.map((x) => x.name).filter((n) => !installed.includes(n)) });
+    changed();
+    if (ctx.hooks) ctx.hooks.emit('skill-installed', { req });
+    return req;
+  }
+
   function choose(id, name) {
     const req = findReq(id);
     if (req.status !== 'choose') throw new Error('這個申請不需要選擇');
@@ -325,4 +386,4 @@ function create(ctx) {
   return { request, approve, reject, choose, retry, remove, snapshot, fromReply, targets, pendingCount: () => S.skillReqs.filter((r) => ['ready', 'choose'].includes(r.status)).length, get: (id) => S.skillReqs.find((x) => x.id === Number(id)) };
 }
 
-module.exports = { create, parseSpec, collect, frontmatter, untar, normalizeEntries, findSkills, chooseSkill, review, specText, safeName };
+module.exports = { ALL, create, parseSpec, collect, frontmatter, untar, normalizeEntries, findSkills, chooseSkill, review, specText, safeName };

@@ -378,7 +378,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.49.1'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.50.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -2440,15 +2440,19 @@ async function openSkills() {
     const rv = r.review || {};
     let h = `<div class="hn-item sk-card"><div class="grow"><b>#${r.id} ${esc(r.title || r.name || r.source)}</b> <small style="display:inline">${SK_ST[r.status] || esc(r.status)}</small>
       <small>來源：<a href="https://github.com/${esc(r.source.split('@')[0])}" target="_blank" rel="noopener noreferrer">github.com/${esc(r.source)}</a>${r.fromName ? '｜' + esc(r.fromName) + ' 提出' : r.via === 'web' ? '｜你新增的' : ''}｜${fmtTime(r.at)}</small>`;
-    if (r.description) h += `<div class="sk-desc">${esc(r.description)}</div>`;
+    if (r.all) h += `<div class="sk-desc">包含：${r.all.map((x) => `<span class="cli-chip" title="${esc(x.description)}">🧩 ${esc(x.name)}</span>`).join(' ')}</div>` +
+      (r.skipped && r.skipped.length ? `<div class="sk-bad">⏭ 檢查沒過、不會裝：${r.skipped.map((x) => esc(x.name + '（' + x.why + '）')).join('、')}</div>` : '');
+    else if (r.description) h += `<div class="sk-desc">${esc(r.description)}</div>`;
     if (r.error) h += `<div class="sk-bad">${esc(r.error)}</div>`;
-    if (r.status === 'choose') h += `<div class="sk-desc">這個 repo 有好幾個 Skill，要裝哪一個？</div>` + (r.choices || []).map((c) => `<button data-skchoose="${r.id}" data-name="${esc(c.name)}" title="${esc(c.description)}">${esc(c.name)}</button>`).join(' ');
+    if (r.status === 'choose') h += `<div class="sk-desc">這個 repo 有好幾個 Skill，要裝哪一個？也可以全部一起裝（一樣先檢查、給你看過再核准）。</div>` +
+      `<div class="sk-row"><button class="primary" data-skchoose="${r.id}" data-name="*">📦 全部安裝（${(r.choices || []).length} 個）</button></div>` +
+      (r.choices || []).map((c) => `<button data-skchoose="${r.id}" data-name="${esc(c.name)}" title="${esc(c.description)}">${esc(c.name)}</button>`).join(' ');
     if (r.status === 'ready') {
       h += `<div class="sk-desc">內容：${rv.fileCount} 個檔案・${Math.max(1, Math.round(rv.bytes / 1024))} KB</div>` +
-        (rv.scripts.length ? `<div class="sk-bad">⚠️ 含 ${rv.scripts.length} 個可執行的腳本：${rv.scripts.slice(0, 8).map(esc).join('、')}${rv.scripts.length > 8 ? '…' : ''}<br>Skill 被使用時，成員可能會執行這些腳本。請確認來源可信再安裝。</div>` : '<div class="sk-ok">✅ 沒有可執行的腳本（只有說明文件與資料）</div>') +
+        (rv.scripts.length ? `<div class="sk-bad">⚠️ 含 ${rv.scriptCount || rv.scripts.length} 個可執行的腳本：${rv.scripts.slice(0, 8).map(esc).join('、')}${rv.scripts.length > 8 ? '…' : ''}<br>Skill 被使用時，成員可能會執行這些腳本。請確認來源可信再安裝。</div>` : '<div class="sk-ok">✅ 沒有可執行的腳本（只有說明文件與資料）</div>') +
         `<details><summary>檔案清單</summary><div class="sk-files">${rv.files.map((f) => `${f.script ? '⚠️ ' : ''}${esc(f.path)} <small style="display:inline">${Math.max(1, Math.round(f.size / 1024))} KB</small>`).join('<br>')}${rv.fileCount > rv.files.length ? '<br>…' : ''}</div></details>` +
         `<div class="sk-row"><label>安裝到</label>${tsel('sk_t_' + r.id, r.targetKey)}</div>` +
-        (r.exists ? `<label class="opt sk-bad"><input type="checkbox" id="sk_rep_${r.id}"> 同名的 Skill「${esc(r.name)}」已經存在：取代現有的（舊的會搬到回收區）</label>` : '');
+        (r.exists ? `<label class="opt sk-bad"><input type="checkbox" id="sk_rep_${r.id}"> ${r.all ? `其中 ${r.existing.length} 個已經存在（${r.existing.map(esc).join('、')}）：取代現有的（舊的會搬到回收區）；不勾就跳過它們` : `同名的 Skill「${esc(r.name)}」已經存在：取代現有的（舊的會搬到回收區）`}</label>` : '');
     }
     h += '</div><div class="acts" style="flex-direction:column">' +
       (r.status === 'ready' ? `<button class="primary" data-skok="${r.id}">核准安裝</button>` : '') +
@@ -2467,7 +2471,7 @@ async function openSkills() {
     <h3 class="sk-h">其他 CLI（只看）</h3>${extra}
     <h3 class="sk-h">每位成員用得到的 Skill</h3>
     <table class="cli-tbl"><tr><th>成員</th><th>Skill</th><th>說明</th></tr>${K.members.map((m) => `<tr><td>${esc(m.name)} <span class="badge ${esc(m.engine)}">${esc(m.engine)}</span></td><td>${m.skills.length ? m.skills.map(esc).join('、') : '—'}</td><td><small>${esc(m.note || '')}</small></td></tr>`).join('')}</table>
-    ${done.length ? '<h3 class="sk-h">最近處理過的</h3>' + done.map((r) => `<div class="hn-item"><div class="grow">#${r.id} ${esc(r.title || r.source)} <small style="display:inline">${SK_ST[r.status]}・${fmtTime(r.doneAt || r.at)}${r.status === 'installed' ? '・' + esc(r.targetLabel) : ''}</small></div></div>`).join('') : ''}
+    ${done.length ? '<h3 class="sk-h">最近處理過的</h3>' + done.map((r) => `<div class="hn-item"><div class="grow">#${r.id} ${esc(r.title || r.source)} <small style="display:inline">${SK_ST[r.status]}・${fmtTime(r.doneAt || r.at)}${r.status === 'installed' ? '・' + esc(r.targetLabel) + (r.all ? '・裝了 ' + (r.installed || []).length + ' 個' + ((r.kept || []).length ? '、跳過已存在的 ' + r.kept.length + ' 個' : '') : '') : ''}</small></div></div>`).join('') : ''}
     <p class="help">安全：成員只能「提出」安裝，一定要你核准；系統只從 GitHub 公開 repo 下載，先列出檔案與腳本給你看，不會執行 Skill 裡的任何東西。移除會搬到回收區（Agent Chat 的 data/skills-trash），可以找回。</p>`;
   const tabs = [['login', '🔑 登入'], ['mcp', '🔌 MCP'], ['skill', '🧩 Skill' + (SKILL_PENDING ? ' (' + SKILL_PENDING + ')' : '')]].map(([k, t]) => `<button data-ctab="${k}" class="${CLI_TAB === k ? 'primary' : ''}">${t}</button>`).join('');
   const keep = $('modal').querySelector('.cli-body'), top = keep && CLI_TAB === 'skill' ? keep.scrollTop : 0;

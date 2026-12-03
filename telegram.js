@@ -481,12 +481,15 @@ exports.start = function start(ctx) {
       '安裝到：' + req.targetLabel,
       '內容：' + rv.fileCount + ' 個檔案、' + Math.max(1, Math.round((rv.bytes || 0) / 1024)) + ' KB',
       rv.scripts && rv.scripts.length ? '⚠️ 含可執行的腳本 ' + rv.scripts.length + ' 個：' + rv.scripts.slice(0, 5).join('、') + (rv.scripts.length > 5 ? '…' : '') : '✅ 沒有可執行的腳本',
-      req.exists ? '⚠️ 同名的 Skill 已經存在，要到網頁勾「取代現有的」才能裝' : '',
+      req.all ? '包含：' + req.all.map((x) => x.name).join('、') : '',
+      req.skipped && req.skipped.length ? '⏭ 檢查沒過、不會裝：' + req.skipped.map((x) => x.name).join('、') : '',
+      req.exists ? (req.all ? '⚠️ 其中 ' + req.existing.length + ' 個已經存在（' + req.existing.join('、') + '），核准時會跳過；要覆蓋請到網頁勾「取代現有的」' : '⚠️ 同名的 Skill 已經存在，要到網頁勾「取代現有的」才能裝') : '',
       '', '核准：/skill ' + req.id + ' ok　拒絕：/skill ' + req.id + ' no（網頁「🧰 CLI 狀態 → 🧩 Skill」可以看完整檔案清單）'];
     for (const id of pushRecipients()) await say(id, lines.filter((x) => x !== '').join('\n'));
   });
   listen('skill-installed', async ({ req }) => {
-    for (const id of pushRecipients()) await say(id, '✅ Skill「' + (req.title || req.name) + '」已安裝到' + req.targetLabel + '，相關成員下一輪就能用');
+    const what = req.all ? (req.installed || []).length + ' 個 Skill' + ((req.kept || []).length ? '（已存在而跳過 ' + req.kept.length + ' 個）' : '') : 'Skill「' + (req.title || req.name) + '」';
+    for (const id of pushRecipients()) await say(id, '✅ ' + what + '已安裝到' + req.targetLabel + '，相關成員下一輪就能用');
   });
   // 🪫 agy 額度用完：暫停自動派工，等恢復
   listen('agy-quota', async ({ agent, until, estimated, usage }) => {
@@ -764,7 +767,7 @@ exports.start = function start(ctx) {
             if (r.status !== 'ready') return say(chatId, '#' + r.id + ' 現在不能安裝（' + r.status + '）' + (r.error ? '：' + r.error : ''));
             if (act === 'ok') {
               c.skillConfirm = { id: r.id, at: Date.now() }; ctx.saveState();
-              return say(chatId, '確定要安裝「' + (r.title || r.name) + '」到' + r.targetLabel + '？' + (r.review && r.review.scripts.length ? '\n⚠️ 它含 ' + r.review.scripts.length + ' 個可執行的腳本。' : '') + '\n確定請在 2 分鐘內傳：/skill ' + r.id + ' yes');
+              return say(chatId, '確定要安裝「' + (r.title || r.name) + '」到' + r.targetLabel + '？' + (r.review && r.review.scripts.length ? '\n⚠️ 它含 ' + (r.review.scriptCount || r.review.scripts.length) + ' 個可執行的腳本。' : '') + '\n確定請在 2 分鐘內傳：/skill ' + r.id + ' yes');
             }
             if (!c.skillConfirm || c.skillConfirm.id !== r.id || Date.now() - c.skillConfirm.at > 120000) return say(chatId, '請先傳 /skill ' + r.id + ' ok，再在 2 分鐘內確認');
             delete c.skillConfirm; ctx.saveState();
