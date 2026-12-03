@@ -411,4 +411,5 @@ function create(ctx) {
   return { request, approve, reject, choose, retry, remove, snapshot, fromReply, targets, pendingCount: () => S.skillReqs.filter((r) => ['ready', 'choose'].includes(r.status)).length, get: (id) => S.skillReqs.find((x) => x.id === Number(id)) };
 }
 
-module.exports = { ALL, create, codexSkillDirs, parseSpec, collect, frontmatter, untar, normalizeEntries, findSkills, chooseSkill, review, specText, safeName };
+module.exports = { ALL, create, parseSpec, collect, frontmatter, untar, normalizeEntries, findSkills, chooseSkill, review, specText, safeName };
+module.exports.codexSkillDirs = codexSkillDirs;
