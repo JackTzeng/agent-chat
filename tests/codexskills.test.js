@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const skills = require('../skills');
+const { codexSkillDirs } = require('../codexskills');
 
 const mkSkill = (root, name) => { fs.mkdirSync(path.join(root, name), { recursive: true }); fs.writeFileSync(path.join(root, name, 'SKILL.md'), '---\nname: ' + name + '\ndescription: d\n---\n'); };
 
@@ -13,11 +14,11 @@ test('codexSkillDirs：在 repo 裡往上到根目錄，不在 repo 裡只看工
   try {
     const home = path.join(dir, 'home'), repo = path.join(dir, 'repo'), cwd = path.join(repo, 'a', 'b');
     fs.mkdirSync(cwd, { recursive: true }); fs.mkdirSync(path.join(repo, '.git'));
-    assert.deepEqual(skills.codexSkillDirs(cwd, home), [
+    assert.deepEqual(codexSkillDirs(cwd, home), [
       path.join(cwd, '.agents', 'skills'), path.join(repo, 'a', '.agents', 'skills'), path.join(repo, '.agents', 'skills'), path.join(home, '.agents', 'skills')]);
     const plain = path.join(dir, 'plain', 'x'); fs.mkdirSync(plain, { recursive: true });
-    assert.deepEqual(skills.codexSkillDirs(plain, home), [path.join(plain, '.agents', 'skills'), path.join(home, '.agents', 'skills')]);
-    assert.deepEqual(skills.codexSkillDirs('', home), [path.join(home, '.agents', 'skills')]);
+    assert.deepEqual(codexSkillDirs(plain, home), [path.join(plain, '.agents', 'skills'), path.join(home, '.agents', 'skills')]);
+    assert.deepEqual(codexSkillDirs('', home), [path.join(home, '.agents', 'skills')]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
