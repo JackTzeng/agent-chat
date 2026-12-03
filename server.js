@@ -214,6 +214,8 @@ function groupRisk(a) {
   let block = '';
   const c = caps.of(a);
   if (c.acts) block = '它是可動手的成員（' + c.label + '）' + (a.engine === 'claude' ? '：Claude 權限要是 plan，或 default 且沒有允許 Bash／寫檔工具' : a.engine === 'codex' ? '：Codex sandbox 要是 read-only' : '：agy 要是唯讀');
+  // Codex 的 read-only 沙箱只擋「寫」：仍然可以執行讀檔指令、讀整台電腦（agents.json、CLI 登入檔），群組裡的人能誘導它讀出來
+  else if (a.engine === 'codex') block = 'Codex 的唯讀沙箱擋不住讀檔，群組裡的人可以誘導它讀出這台電腦上的密鑰。請改用 Claude（plan）或 agy 唯讀成員';
   // 它在回覆裡 @ 同事會自動轉交（群組那一輪系統也會擋，這裡先在設定時就說清楚）：能轉交的對象也都要是唯讀
   else if (!a.standalone) {
     const risky = allowedTargets(a).filter((t) => caps.of(t).acts);
