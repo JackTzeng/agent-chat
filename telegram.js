@@ -481,11 +481,18 @@ exports.start = function start(ctx) {
       '安裝到：' + req.targetLabel,
       '內容：' + rv.fileCount + ' 個檔案、' + Math.max(1, Math.round((rv.bytes || 0) / 1024)) + ' KB',
       rv.scripts && rv.scripts.length ? '⚠️ 含可執行的腳本 ' + rv.scripts.length + ' 個：' + rv.scripts.slice(0, 5).join('、') + (rv.scripts.length > 5 ? '…' : '') : '✅ 沒有可執行的腳本',
+      req.gate ? '🔴 含會自動執行的指令 ' + (rv.autoExec || []).length + ' 處（' + [...new Set((rv.autoExec || []).map((x) => x.why.split('：')[0]))].join('、') + '）：要先在網頁「🔍 我逐行看過了，放行」（再輸入密碼）或由 🛡 Skill 審查員判定通過，才能核准' : '',
       req.all ? '包含：' + req.all.map((x) => x.name).join('、') : '',
       req.skipped && req.skipped.length ? '⏭ 檢查沒過、不會裝：' + req.skipped.map((x) => x.name).join('、') : '',
       req.exists ? (req.all ? '⚠️ 其中 ' + req.existing.length + ' 個已經存在（' + req.existing.join('、') + '），核准時會跳過；要覆蓋請到網頁勾「取代現有的」' : '⚠️ 同名的 Skill 已經存在，要到網頁勾「取代現有的」才能裝') : '',
       '', '核准：/skill ' + req.id + ' ok　拒絕：/skill ' + req.id + ' no（網頁「🧰 CLI 狀態 → 🧩 Skill」可以看完整檔案清單）'];
     for (const id of pushRecipients()) await say(id, lines.filter((x) => x !== '').join('\n'));
+  });
+  listen('skill-gate', async ({ req }) => {
+    const g = req.gate || {};
+    const t = g.cleared ? '✅ Skill 安裝申請 #' + req.id + '（' + (req.title || req.name) + '）已放行：' + g.cleared.who + (g.cleared.by === 'agent' ? ' 判定通過' : ' 逐行看過') + (g.cleared.note ? '：' + g.cleared.note : '') + '\n要安裝請傳 /skill ' + req.id + ' ok'
+      : g.agent ? '🛡 Skill 安裝申請 #' + req.id + '：' + g.agent.who + ' 判定不通過' + (g.agent.note ? '：' + g.agent.note : '') + '（沒有放行）' : '';
+    if (t) for (const id of pushRecipients()) await say(id, t);
   });
   listen('skill-installed', async ({ req }) => {
     const what = req.all ? (req.installed || []).length + ' 個 Skill' + ((req.kept || []).length ? '（已存在而跳過 ' + req.kept.length + ' 個）' : '') : 'Skill「' + (req.title || req.name) + '」';
@@ -768,6 +775,7 @@ exports.start = function start(ctx) {
           try {
             if (act === 'no') { ctx.skills.reject(r.id, 'telegram'); return say(chatId, '🚫 已拒絕 Skill 安裝申請 #' + r.id); }
             if (r.status !== 'ready') return say(chatId, '#' + r.id + ' 現在不能安裝（' + r.status + '）' + (r.error ? '：' + r.error : ''));
+            if (r.gate && !r.gate.cleared) return say(chatId, '🔴 #' + r.id + ' 含會自動執行的指令，還沒經過額外審查放行。請到網頁「🧰 CLI 狀態 → 🧩 Skill」看 SKILL.md 全文後按「🔍 我逐行看過了，放行」，或交給 🛡 Skill 審查員。放行後再傳 /skill ' + r.id + ' ok');
             if (act === 'ok') {
               c.skillConfirm = { id: r.id, at: Date.now() }; ctx.saveState();
               return say(chatId, '確定要安裝「' + (r.title || r.name) + '」到' + r.targetLabel + '？' + (r.review && r.review.scripts.length ? '\n⚠️ 它含 ' + (r.review.scriptCount || r.review.scripts.length) + ' 個可執行的腳本。' : '') + '\n確定請在 2 分鐘內傳：/skill ' + r.id + ' yes');

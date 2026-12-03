@@ -378,7 +378,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.50.1'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.51.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1082,6 +1082,8 @@ async function openAgentForm(id) {
         <span class="help">省 AI 額度：一般對話每一輪都會把前面的內容整段重送一次，附了清單、資料表的成員會越聊越貴。勾了之後每則都從頭開始，系統只附最近 3 則對話讓它接得上話（例如補問期限後回「下週一」）。適合 LINE 群組、待辦管家、查表這種一問一答的成員；要長時間連續工作的成員不要勾。</span>
         <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_todokeeper" ${a.todoKeeper ? 'checked' : ''}> 📋 待辦清單能力（把 Google Sheet 的待辦清單附給它，寫入由系統代做）</label>
         <span class="help">它看不到檔案、不能執行指令：每次對話，系統會先讀最新的待辦清單附在訊息裡；它只負責聽懂並寫出動作行，由 Agent Chat 檢查權限後寫進 Sheet。沒勾的成員就是一般對話（在 LINE 群組裡也是）。需要先在「📋 待辦清單」連上 Google Sheet。</span>
+        <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_skillrev" ${a.skillReviewer ? 'checked' : ''}> 🛡 Skill 審查員（含會自動執行指令的 Skill 下載後交給它審查）</label>
+        <span class="help">只有<b>唯讀</b>的成員（不能改檔、不能執行指令）判定才算數。它判定「通過」就放行，但還是要你按「核准安裝」；它也可能被 Skill 內容騙，所以紅燈的 Skill 你最好自己也看一下。</span>
         <label style="margin-top:10px;display:block">📊 這位成員的資料表</label>
         <div id="f_srclist" class="tpl"></div>
         <div class="sk-row"><button type="button" id="f_src_add">＋ 新增資料表</button><span class="help">別人的 Google 試算表或雲端硬碟上的 Excel 檔，只讀不改。<b>只屬於這位成員</b>：怎麼讀、怎麼判斷都寫在表格自己的設定裡，只在問題符合「附上時機」時附給它。</span></div>
@@ -1260,7 +1262,7 @@ async function openAgentForm(id) {
       if (t.cwd) $('f_cwd').value = t.cwd;
       $('f_pfile').value = t.personaFile || ''; $('f_tools').value = t.tools || ''; $('f_allow').value = t.allow || ''; $('f_tgprefix').value = t.tgPrefix || '';
       if (t.env && !$('f_env').value.trim()) $('f_env').value = t.env;
-      $('f_brief').checked = !!t.brief; $('f_todokeeper').checked = !!t.todoKeeper; $('f_fresh').checked = !!t.freshEachTurn;
+      $('f_brief').checked = !!t.brief; $('f_todokeeper').checked = !!t.todoKeeper; $('f_skillrev').checked = !!t.skillReviewer; $('f_fresh').checked = !!t.freshEachTurn;
       if (t.afterTurn) { const [c0, ...rest] = String(t.afterTurn).trim().split(/\s+/); $('f_at_cmd').value = c0; $('f_at_args').value = rest.join(' '); $('f_at_if').value = t.afterTurnIfChanged || ''; }
       syncKind(); syncPermNote();
     }
@@ -1326,7 +1328,7 @@ async function openAgentForm(id) {
       rtk: engineSel.value === 'claude' && !$('f_standalone').checked && $('f_rtk').checked,
       brief: $('f_brief').checked,
       afterTurn: { command: $('f_at_cmd').value, args: $('f_at_args').value, ifChanged: $('f_at_if').value, timeoutSec: $('f_at_to').value, pin: $('f_at_pin').value },
-      todoKeeper: $('f_todokeeper').checked, freshEachTurn: $('f_fresh').checked, maintains: [...document.querySelectorAll('#f_maint input:checked')].map((x) => x.value),
+      todoKeeper: $('f_todokeeper').checked, skillReviewer: $('f_skillrev').checked, freshEachTurn: $('f_fresh').checked, maintains: [...document.querySelectorAll('#f_maint input:checked')].map((x) => x.value),
       takeTurns: $('f_turns').checked && !$('f_standalone').checked, canInterrupt: $('f_urgent').checked && !$('f_standalone').checked, team: $('f_team').value,
       standalone: $('f_standalone').checked, personaFile: $('f_pfile').value, env: $('f_env').value,
       tools: $('f_tools').value, allowedTools: $('f_allow').value, disallowedTools: $('f_deny').value,
@@ -2441,12 +2443,20 @@ async function openSkills() {
     let h = `<div class="hn-item sk-card"><div class="grow"><b>#${r.id} ${esc(r.title || r.name || r.source)}</b> <small style="display:inline">${SK_ST[r.status] || esc(r.status)}</small>
       <small>來源：<a href="https://github.com/${esc(r.source.split('@')[0])}" target="_blank" rel="noopener noreferrer">github.com/${esc(r.source)}</a>${r.fromName ? '｜' + esc(r.fromName) + ' 提出' : r.via === 'web' ? '｜你新增的' : ''}｜${fmtTime(r.at)}</small>`;
     if (r.all) h += `<div class="sk-desc">包含：${r.all.map((x) => `<span class="cli-chip" title="${esc(x.description)}">🧩 ${esc(x.name)}</span>`).join(' ')}</div>` +
-      (r.skipped && r.skipped.length ? `<div class="sk-bad">⏭ 檢查沒過、不會裝：${r.skipped.map((x) => esc(x.name + '（' + x.why + '）')).join('、')}</div>` : '');
+      (r.skipped && r.skipped.length ? `<div class="sk-bad">⏭ 不會一起裝：${r.skipped.map((x) => esc(x.name + '（' + x.why + '）')).join('、')}${r.skipped.some((x) => x.autoExec) ? '<br>🔴 含會自動執行指令的要單獨申請（在「新增 Skill」貼 <code>' + esc(r.source.split('@')[0]) + '/路徑</code>），經過額外審查才能裝' : ''}</div>` : '');
     else if (r.description) h += `<div class="sk-desc">${esc(r.description)}</div>`;
     if (r.error) h += `<div class="sk-bad">${esc(r.error)}</div>`;
     if (r.status === 'choose') h += `<div class="sk-desc">這個 repo 有好幾個 Skill，要裝哪一個？也可以全部一起裝（一樣先檢查、給你看過再核准）。</div>` +
       `<div class="sk-row"><button class="primary" data-skchoose="${r.id}" data-name="*">📦 全部安裝（${(r.choices || []).length} 個）</button></div>` +
       (r.choices || []).map((c) => `<button data-skchoose="${r.id}" data-name="${esc(c.name)}" title="${esc(c.description)}">${esc(c.name)}</button>`).join(' ');
+    if (r.status === 'ready' && r.gate) {
+      const g = r.gate, ae = rv.autoExec || [];
+      h += `<div class="sk-bad" style="border:2px solid var(--err);border-radius:8px;padding:8px 10px;margin:8px 0">🔴 <b>含會自動執行的指令</b>（${ae.length} 處）：裝了之後，成員或你自己的 Claude 一用到這個 Skill 就會執行，<b>不會再問你</b>。<br>` +
+        ae.map((x) => `・${esc(x.file)}：${esc(x.why)}<br><code style="white-space:pre-wrap">${esc(x.text)}</code>`).join('<br>') +
+        `<br>${g.cleared ? `✅ 已放行：${esc(g.cleared.who)}${g.cleared.by === 'agent' ? '（🛡 審查員判定通過）' : '（逐行看過）'}${g.cleared.note ? '：' + esc(g.cleared.note) : ''}` :
+          `要先經過額外審查放行才能核准。${g.agent ? `<br>🛡 ${esc(g.agent.who)} 判定<b>不通過</b>：${esc(g.agent.note || '')}` : g.reviewer ? `<br>🛡 已交給 ${esc(g.reviewer)} 審查（${fmtTime(g.reviewAsked)}），等它回覆` : ''}`}</div>` +
+        `<details ${g.cleared ? '' : 'open'}><summary>SKILL.md 全文</summary><pre class="sk-files" style="white-space:pre-wrap;max-height:360px;overflow:auto">${esc(rv.skillMd || '（讀不到）')}</pre></details>`;
+    }
     if (r.status === 'ready') {
       h += `<div class="sk-desc">內容：${rv.fileCount} 個檔案・${Math.max(1, Math.round(rv.bytes / 1024))} KB</div>` +
         (rv.scripts.length ? `<div class="sk-bad">⚠️ 含 ${rv.scriptCount || rv.scripts.length} 個可執行的腳本：${rv.scripts.slice(0, 8).map(esc).join('、')}${rv.scripts.length > 8 ? '…' : ''}<br>Skill 被使用時，成員可能會執行這些腳本。請確認來源可信再安裝。</div>` : '<div class="sk-ok">✅ 沒有可執行的腳本（只有說明文件與資料）</div>') +
@@ -2455,7 +2465,8 @@ async function openSkills() {
         (r.exists ? `<label class="opt sk-bad"><input type="checkbox" id="sk_rep_${r.id}"> ${r.all ? `其中 ${r.existing.length} 個已經存在（${r.existing.map(esc).join('、')}）：取代現有的（舊的會搬到回收區）；不勾就跳過它們` : `同名的 Skill「${esc(r.name)}」已經存在：取代現有的（舊的會搬到回收區）`}</label>` : '');
     }
     h += '</div><div class="acts" style="flex-direction:column">' +
-      (r.status === 'ready' ? `<button class="primary" data-skok="${r.id}">核准安裝</button>` : '') +
+      (r.status === 'ready' && r.gate && !r.gate.cleared ? `<button data-skclear="${r.id}">🔍 我逐行看過了，放行</button><button data-skrev="${r.id}">🛡 交給審查員</button>` : '') +
+      (r.status === 'ready' ? `<button class="primary" data-skok="${r.id}" ${r.gate && !r.gate.cleared ? 'disabled title="要先經過額外審查放行"' : ''}>核准安裝</button>` : '') +
       (r.status === 'failed' ? `<button data-skretry="${r.id}">重試</button>` : '') +
       (r.status !== 'fetching' ? `<button data-skno="${r.id}">${r.status === 'failed' ? '移除' : '拒絕'}</button>` : '') + '</div></div>';
     return h;
@@ -2492,6 +2503,20 @@ async function openSkills() {
     act('/api/skills/requests/' + id + '/approve', { target: $('sk_t_' + id).value, replace: !!($('sk_rep_' + id) && $('sk_rep_' + id).checked) });
   }));
   document.querySelectorAll('[data-skno]').forEach((b) => (b.onclick = () => act('/api/skills/requests/' + b.dataset.skno + '/reject')));
+  document.querySelectorAll('[data-skrev]').forEach((b) => (b.onclick = () => act('/api/skills/requests/' + b.dataset.skrev + '/review')));
+  document.querySelectorAll('[data-skclear]').forEach((b) => (b.onclick = () => {
+    const id = b.dataset.skclear;
+    openModal2(`<h2>🔍 放行 Skill 申請 #${esc(id)}？</h2>
+      <p class="lead">請確定你已經看懂每一個<b>會自動執行的指令</b>在做什麼。放行後還要再按「核准安裝」才會裝。</p>
+      <div class="field"><label>一句話備註（可留空），例如：只是跑 git status</label><input id="skc_note" maxlength="200"></div>
+      <div class="field"><label>輸入登入密碼確認（表示是你本人看過）</label><input id="skc_pw" type="password" autocomplete="current-password"></div>
+      <div class="modal-actions"><span class="spacer"></span><button id="skc_no">取消</button><button class="primary" id="skc_ok">放行</button></div>`);
+    $('skc_no').onclick = () => closeModal2();
+    $('skc_ok').onclick = async () => {
+      try { await api('/api/skills/requests/' + id + '/clear', { method: 'POST', body: JSON.stringify({ password: $('skc_pw').value, note: $('skc_note').value }) }); closeModal2(); toast('✅ 已放行 #' + id + '，請再按「核准安裝」'); openSkills(); }
+      catch (e) { toast(e.message); }
+    };
+  }));
   document.querySelectorAll('[data-skretry]').forEach((b) => (b.onclick = () => act('/api/skills/requests/' + b.dataset.skretry + '/retry')));
   document.querySelectorAll('[data-skchoose]').forEach((b) => (b.onclick = () => act('/api/skills/requests/' + b.dataset.skchoose + '/choose', { skill: b.dataset.name })));
   document.querySelectorAll('[data-skrm]').forEach((b) => (b.onclick = (e) => { e.preventDefault(); if (confirm('移除 Skill「' + b.dataset.skrm + '」？（搬到回收區，可以找回）')) act('/api/skills/remove', { root: b.dataset.root, name: b.dataset.skrm }); }));

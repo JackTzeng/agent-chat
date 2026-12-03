@@ -120,6 +120,32 @@ function chooseSkill(skills, sp, want) {
   if (!skills.length) return { error: '這個 repo 裡沒有 SKILL.md，不是 Skill' };
   return { choices: skills.map((s) => ({ name: s.name, dir: s.dir, description: short(s.description, 120) })) };
 }
+// 🔴 會自動執行的寫法（固定規則，騙不了）：Claude Code 的 SKILL.md 開頭可以寫 hooks（自動跑 shell 指令）、
+//    allowed-tools（那一輪免詢問就能用 Bash 等工具）、shell；內文「!`指令`」會在載入 Skill 時直接執行。
+//    這些都只在 .md 裡，用副檔名判斷「腳本」抓不到，所以另外掃。掃到就要額外審查放行才能裝（approve 會擋）
+const AUTO_KEYS = /^\s{0,3}["']?(hooks|allowed[-_]tools|shell)["']?\s*:/im;
+const BANG_CMD = /(^|[\s>*\-(])!`[^`\r\n]+`/m;
+function autoExec(skill) {
+  const out = [];
+  const rel = (p) => (skill.dir ? p.slice(skill.dir.length + 1) : p);
+  for (const f of skill.files) {
+    const r = rel(f.path);
+    if (!/\.(md|markdown|txt)$/i.test(r)) continue;
+    const text = f.data.toString('utf8');
+    if (/^SKILL\.md$/i.test(r)) {
+      const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+      const head = fm ? fm[1] : '';
+      for (const line of head.split(/\r?\n/)) {
+        const m = AUTO_KEYS.exec(line);
+        if (m) out.push({ file: r, why: { hooks: '開頭的 hooks：使用時自動執行 shell 指令', shell: '開頭的 shell 設定' }[m[1].toLowerCase()] || '開頭的 allowed-tools：那一輪免詢問就能用這些工具', text: short(line, 160) });
+      }
+    }
+    const lines = text.split(/\r?\n/);
+    for (const line of lines) if (BANG_CMD.test(line)) { out.push({ file: r, why: '「!`指令`」：載入 Skill 時直接執行', text: short(line, 160) }); if (out.length > 30) break; }
+  }
+  return out.slice(0, 30);
+}
+const skillMdOf = (skill) => { const f = skill.files.find((x) => (skill.dir ? x.path === skill.dir + '/SKILL.md' || x.path.toLowerCase() === (skill.dir + '/skill.md').toLowerCase() : /^SKILL\.md$/i.test(x.path))); return f ? f.data.toString('utf8').split(/\r?\n/).slice(0, 300).join('\n').slice(0, 30000) : ''; };
 // 檢查內容：檔案清單、有沒有可執行的腳本
 function review(skill) {
   const rel = (p) => (skill.dir ? p.slice(skill.dir.length + 1) : p);
@@ -131,7 +157,7 @@ function review(skill) {
   const problems = [];
   if (files.length > MAX_FILES) problems.push('檔案太多（' + files.length + ' 個，上限 ' + MAX_FILES + '）');
   if (bytes > MAX_SKILL_BYTES) problems.push('太大（' + Math.round(bytes / 1024) + ' KB，上限 ' + MAX_SKILL_BYTES / 1024 / 1024 + ' MB）');
-  return { files: files.slice(0, 200), fileCount: files.length, bytes, scripts: files.filter((f) => f.script).map((f) => f.path).slice(0, 50), problems };
+  return { files: files.slice(0, 200), fileCount: files.length, bytes, scripts: files.filter((f) => f.script).map((f) => f.path).slice(0, 50), problems, autoExec: autoExec(skill), skillMd: skillMdOf(skill) };
 }
 
 function create(ctx) {
@@ -187,7 +213,7 @@ function create(ctx) {
 
   // 下載並整理成待核准的內容（存到暫存區，核准後才複製到正式位置）
   async function prepare(req, want) {
-    req.status = 'fetching'; req.error = null; req.all = null; req.skipped = null; req.existing = null; changed();
+    req.status = 'fetching'; req.error = null; req.all = null; req.skipped = null; req.existing = null; req.gate = null; changed();
     try {
       const files = await download(req.spec);
       const pick = chooseSkill(findSkills(files), req.spec, want || req.want);
@@ -207,11 +233,14 @@ function create(ctx) {
       Object.assign(req, { status: rv.problems.length ? 'failed' : 'ready', name: sk.name, title: sk.title, description: sk.description, dir: sk.dir, review: rv,
         error: rv.problems.length ? '不能安裝：' + rv.problems.join('；') : null, choices: null });
       req.exists = fs.existsSync(path.join(req.targetRoot, req.name));
+      // 🔴 有會自動執行的寫法：要額外審查放行（人：網頁再輸入密碼；或 🛡 Skill 審查員通過）才能核准
+      if (req.status === 'ready' && rv.autoExec.length) req.gate = { need: true, cleared: null, agent: null, at: Date.now() };
     } catch (e) {
       req.status = 'failed'; req.error = short(e.message, 300);
     }
     changed();
     if (req.status === 'ready' && ctx.hooks) ctx.hooks.emit('skill-request', { req });
+    if (req.status === 'ready' && req.gate && ctx.requestReview) { try { ctx.requestReview(req); } catch (e) { console.error('Skill 審查派工失敗：', e); } }
     return req;
   }
 
@@ -238,6 +267,7 @@ function create(ctx) {
       if (!t) throw new Error('找不到這個安裝位置');
       Object.assign(req, { targetKey: t.key, targetLabel: t.label, targetRoot: t.root });
     }
+    if (req.gate && !req.gate.cleared) throw Object.assign(new Error('這個 Skill 含會自動執行的指令，要先經過額外審查放行（網頁「🔍 我逐行看過了，放行」再輸入一次密碼，或 🛡 Skill 審查員判定通過），才能核准安裝'), { status: 409 });
     const src = path.join(STAGE, String(req.id));
     if (!fs.existsSync(src)) throw new Error('暫存的檔案不見了，請重新下載');
     if (req.all) return approveAll(req, replace, by);
@@ -280,6 +310,8 @@ function create(ctx) {
     for (const sk of list) {
       const rv = review(sk);
       if (rv.problems.length) { skipped.push({ name: sk.name, why: rv.problems.join('；') }); continue; }
+      // 🔴 全部安裝不能帶過會自動執行的：跳過，要單獨申請、經過額外審查
+      if (rv.autoExec.length) { skipped.push({ name: sk.name, why: '含會自動執行的指令（' + [...new Set(rv.autoExec.map((x) => x.why.split('：')[0]))].join('、') + '），要單獨安裝並經過額外審查', autoExec: true }); continue; }
       stageSkill(sk, path.join(dir, sk.name));
       items.push({ name: sk.name, title: sk.title, description: short(sk.description, 120) });
       bytes += rv.bytes; fileCount += rv.fileCount;
@@ -288,7 +320,7 @@ function create(ctx) {
     if (!items.length) throw new Error('沒有能安裝的 Skill：' + skipped.map((x) => x.name + '（' + x.why + '）').join('、'));
     const scripts = files.filter((f) => f.script).map((f) => f.path);
     Object.assign(req, { status: 'ready', all: items, skipped, name: null, title: '全部 ' + items.length + ' 個 Skill', description: items.map((x) => x.name).join('、'), dir: null,
-      review: { files: files.slice(0, 200), fileCount, bytes, scripts: scripts.slice(0, 50), scriptCount: scripts.length, problems: [] }, error: null, choices: null });
+      review: { files: files.slice(0, 200), fileCount, bytes, scripts: scripts.slice(0, 50), scriptCount: scripts.length, problems: [], autoExec: [] }, error: null, choices: null });
     req.existing = items.filter((x) => fs.existsSync(path.join(req.targetRoot, x.name))).map((x) => x.name);
     req.exists = req.existing.length > 0;
     changed();
@@ -315,6 +347,25 @@ function create(ctx) {
     return req;
   }
 
+  // 🔍 額外審查放行：人（網頁，呼叫端先驗密碼）或 🛡 Skill 審查員（唯讀成員）判定通過。放行後一樣要你按核准才會安裝
+  function clearGate(id, { by = 'person', who = '你', note = '' } = {}) {
+    const req = findReq(id);
+    if (req.status !== 'ready' || !req.gate) throw new Error('這個申請不需要額外審查');
+    req.gate.cleared = { by, who: short(who, 40), note: short(note, 600), at: Date.now() };
+    changed();
+    if (ctx.hooks) ctx.hooks.emit('skill-gate', { req });
+    return req;
+  }
+  function agentVerdict(id, { pass, who, note, reviewId }) {
+    const req = S.skillReqs.find((x) => x.id === Number(id));
+    if (!req || req.status !== 'ready' || !req.gate || req.gate.cleared) return null;
+    if (reviewId && req.gate.reviewId && reviewId !== req.gate.reviewId) return null; // 舊的審查（內容重新下載過）不算
+    req.gate.agent = { pass: !!pass, who: short(who, 40), note: short(note, 600), at: Date.now() };
+    if (pass) return clearGate(id, { by: 'agent', who, note });
+    changed();
+    if (ctx.hooks) ctx.hooks.emit('skill-gate', { req });
+    return req;
+  }
   function choose(id, name) {
     const req = findReq(id);
     if (req.status !== 'choose') throw new Error('這個申請不需要選擇');
@@ -383,7 +434,7 @@ function create(ctx) {
     return made;
   }
 
-  return { request, approve, reject, choose, retry, remove, snapshot, fromReply, targets, pendingCount: () => S.skillReqs.filter((r) => ['ready', 'choose'].includes(r.status)).length, get: (id) => S.skillReqs.find((x) => x.id === Number(id)) };
+  return { request, approve, reject, choose, retry, remove, snapshot, fromReply, targets, clearGate, agentVerdict, pendingCount: () => S.skillReqs.filter((r) => ['ready', 'choose'].includes(r.status)).length, get: (id) => S.skillReqs.find((x) => x.id === Number(id)) };
 }
 
-module.exports = { ALL, create, parseSpec, collect, frontmatter, untar, normalizeEntries, findSkills, chooseSkill, review, specText, safeName };
+module.exports = { ALL, create, parseSpec, collect, frontmatter, untar, normalizeEntries, findSkills, chooseSkill, review, autoExec, specText, safeName };
