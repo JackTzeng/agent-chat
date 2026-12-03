@@ -193,6 +193,34 @@ test('request → review → approve → install / replace / remove through the 
   await api('/api/skills/requests/' + r.id + '/approve', 'POST', { target: 'global', replace: true });
   assert.equal(fs.readdirSync(path.join(dir, 'data', 'skills-trash')).length, 1);
 
+  // 4b) 📦 全部安裝：一張卡、檔案前面加 Skill 名稱、已存在的不勾取代就跳過、太大的不裝
+  repos['/acme/bundle/tar.gz/HEAD'] = makeTar([
+    { path: 'acme-bundle-3/skills/hallmark/SKILL.md', data: '---\nname: hallmark\n---' },
+    { path: 'acme-bundle-3/skills/alpha/SKILL.md', data: '---\nname: alpha\ndescription: A\n---' },
+    { path: 'acme-bundle-3/skills/alpha/run.sh', data: 'echo hi' },
+    { path: 'acme-bundle-3/skills/beta/SKILL.md', data: '---\nname: beta\n---' },
+    { path: 'acme-bundle-3/skills/beta/ref/x.md', data: 'x' },
+    { path: 'acme-bundle-3/skills/huge/SKILL.md', data: '---\nname: huge\n---' },
+    { path: 'acme-bundle-3/skills/huge/big.bin', data: Buffer.alloc(11 * 1024 * 1024) },
+  ]);
+  await api('/api/skills/requests', 'POST', { source: 'acme/bundle', target: teamKey });
+  r = await waitFor(async () => { const x = (await api('/api/skills')).requests.find((y) => y.source === 'acme/bundle'); return x && x.status === 'choose' && x; }, 'choose all');
+  await api('/api/skills/requests/' + r.id + '/choose', 'POST', { skill: '*' });
+  r = await waitFor(async () => { const x = await reqOf(r.id); return x.status === 'ready' && x; }, 'ready all');
+  assert.deepEqual(r.all.map((x) => x.name).sort(), ['alpha', 'beta', 'hallmark']);
+  assert.deepEqual(r.skipped.map((x) => x.name), ['huge'], '太大的跳過');
+  assert.deepEqual(r.review.scripts, ['alpha/run.sh']);
+  assert.deepEqual(r.existing, ['hallmark']);
+  await api('/api/skills/requests/' + r.id + '/approve', 'POST', { target: teamKey });
+  const teamSkills = path.join(dir, 'workspace', '.claude', 'skills');
+  assert.ok(fs.existsSync(path.join(teamSkills, 'alpha', 'run.sh')));
+  assert.ok(fs.existsSync(path.join(teamSkills, 'beta', 'ref', 'x.md')));
+  assert.ok(fs.existsSync(path.join(teamSkills, 'hallmark', 'sloplint.mjs')), '已存在的沒被取代');
+  assert.ok(!fs.existsSync(path.join(teamSkills, 'huge')));
+  r = await reqOf(r.id);
+  assert.equal(r.status, 'installed'); assert.deepEqual(r.installed.sort(), ['alpha', 'beta']); assert.deepEqual(r.kept, ['hallmark']);
+  assert.ok(!fs.existsSync(path.join(dir, 'data', 'skills-staging', String(r.id))), '暫存區清掉了');
+
   // 5) 拒絕、找不到的 repo、移除（只能移除管理範圍內的）
   await api('/api/skills/requests', 'POST', { source: 'acme/nope' });
   r = await waitFor(async () => { const x = (await api('/api/skills')).requests.find((y) => y.source === 'acme/nope' && y.status === 'failed'); return x; }, 'failed');

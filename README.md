@@ -668,7 +668,7 @@ Skill 是給成員的「工作說明書＋工具包」（例如設計審美、PD
 2. 系統從 GitHub 下載檢查，網頁「🧰 CLI 狀態 → 🧩 Skill」（左下角會有紅點）與 Telegram 會請你核准：可以看到來源、檔案清單、**有沒有可執行的腳本**、要裝在哪
 3. 按「核准安裝」，系統自己裝好；相關成員下一輪就能用
 
-也可以在 Skill 分頁直接貼 GitHub 來源（例如 `nutlope/hallmark` 或 GitHub 網址）。Telegram：`/skills` 看申請、`/skill 編號 ok` 核准（會再問一次確認）、`/skill 編號 no` 拒絕。
+也可以在 Skill 分頁直接貼 GitHub 來源（例如 `nutlope/hallmark` 或 GitHub 網址）。repo 裡有好幾個 Skill 時可以挑一個，或按「📦 全部安裝」一次檢查、一次核准全部（已存在的同名 Skill 預設跳過）。Telegram：`/skills` 看申請、`/skill 編號 ok` 核准（會再問一次確認）、`/skill 編號 no` 拒絕。
 
 **安裝位置**
 - 預設：成員所屬小組的工作資料夾（`.claude/skills/`），只影響那個小組的成員
