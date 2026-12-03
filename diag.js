@@ -22,6 +22,7 @@ const PATTERNS = [
   [/\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}\b/g, '[GITHUB_TOKEN]'],
   [/\bAIza[0-9A-Za-z_-]{30,}\b/g, '[GOOGLE_KEY]'],
   [/\bxox[abpr]-[A-Za-z0-9-]{10,}\b/g, '[SLACK_TOKEN]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[JWT]'],
   [/(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi, '$1[REDACTED]'],
   [/((?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)["']?[^\s"',;]{6,}/gi, '$1[REDACTED]'],
 ];

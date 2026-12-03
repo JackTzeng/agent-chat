@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.50.0';
+const VERSION = '3.50.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -214,16 +214,17 @@ function groupRisk(a) {
   let block = '';
   const c = caps.of(a);
   if (c.acts) block = '它是可動手的成員（' + c.label + '）' + (a.engine === 'claude' ? '：Claude 權限要是 plan，或 default 且沒有允許 Bash／寫檔工具' : a.engine === 'codex' ? '：Codex sandbox 要是 read-only' : '：agy 要是唯讀');
-  // Codex 的 read-only 沙箱只擋「寫」：仍然可以執行讀檔指令、讀整台電腦（agents.json、CLI 登入檔），群組裡的人能誘導它讀出來
-  else if (a.engine === 'codex') block = 'Codex 的唯讀沙箱擋不住讀檔，群組裡的人可以誘導它讀出這台電腦上的密鑰。請改用 Claude（plan）或 agy 唯讀成員';
   // 它在回覆裡 @ 同事會自動轉交（群組那一輪系統也會擋，這裡先在設定時就說清楚）：能轉交的對象也都要是唯讀
   else if (!a.standalone) {
     const risky = allowedTargets(a).filter((t) => caps.of(t).acts);
     if (risky.length) block = '它可以把工作轉交給可動手的同事（' + risky.map((t) => t.name).join('、') + '）。請改用獨立成員，或在它的「可以交接給誰」只留唯讀成員';
   }
   const dirs = [a.cwd || './workspace', ...(a.extraDirs || []).map((d) => d.path)].filter(insideApp);
-  const warn = dirs.length ? '它的資料夾（' + dirs.join('、') + '）在 Agent Chat 程式資料夾裡；群組裡的人可能誘導它去讀 agents.json 等設定檔。建議把工作資料夾改到程式資料夾外面（例如 C:\\AgentChatData\\todo）' : '';
-  return { block, warn };
+  const warns = [];
+  if (dirs.length) warns.push('它的資料夾（' + dirs.join('、') + '）在 Agent Chat 程式資料夾裡；群組裡的人可能誘導它去讀 agents.json 等設定檔。建議把工作資料夾改到程式資料夾外面（例如 C:\\AgentChatData\\todo）');
+  // Codex 的 read-only 沙箱只擋「寫」：仍然可以執行讀檔指令、讀整台電腦（agents.json、CLI 登入檔）。群組成員可信所以不擋；送出前的密鑰檢查（line.js）是最後一道防線
+  if (!block && a.engine === 'codex') warns.push('Codex 的唯讀沙箱擋不住讀檔：被檔案或網頁內容誘導時，可能讀到這台電腦上的密鑰（送出 LINE 前系統會檢查並擋下）。比較穩的是改用 Claude（plan）或 agy 唯讀成員');
+  return { block, warn: warns.join('；') };
 }
 function agyWriteRisk(a) {
   if (!a || a.engine !== 'agy' || agy.access(a) !== 'write') return null;
@@ -2979,7 +2980,14 @@ async function refCtx(agent, text, meta = {}) {
   return parts.filter(Boolean).join('\n\n');
 }
 const todoBook = todoLib.create({ config: CONFIG, saveConfig: () => saveConfig(), sourceProfile: (n, agent) => { const t = sourceProfileText(n, agent && agent.id); return t ? todoLib.parseSourceProfile(t.text) : null; } });
-const lineBot = lineLib.create({ outbox, todo: todoBook, logExchange, feedback: addFeedback, groupRisk, redact: (t) => reporter.redact(t), config: CONFIG, state, saveState: () => saveState(), saveConfig: () => saveConfig(), hooks, broadcast: (e) => broadcast(e),
+// 🔒 送出 LINE 前的密鑰檢查（leakguard.js）：Agent Chat 的密鑰＋這台電腦上 CLI 的登入檔（LEAKGUARD_FILES 可換，測試用；分號分隔）
+const leakGuard = require('./leakguard').create({
+  secrets: () => { const C = CONFIG, l = [...secretList(), process.env.ACCESS_TOKEN];
+    for (const a of C.agents || []) { if (a.telegram && a.telegram.botToken) l.push(a.telegram.botToken); for (const [k, v] of Object.entries(a.env || {})) if (/(TOKEN|SECRET|PASSWORD|PASSWD|KEY)$/i.test(k)) l.push(String(v)); }
+    return l.filter((v) => typeof v === 'string'); },
+  ...(process.env.LEAKGUARD_FILES != null ? { files: process.env.LEAKGUARD_FILES.split(';').filter(Boolean) } : {}),
+});
+const lineBot = lineLib.create({ outbox, todo: todoBook, logExchange, feedback: addFeedback, groupRisk, redact: (t) => reporter.redact(t), leaks: (t) => leakGuard.leaks(t), config: CONFIG, state, saveState: () => saveState(), saveConfig: () => saveConfig(), hooks, broadcast: (e) => broadcast(e),
   agentById, agents: AGENTS, dispatch, stopRun, resetAgent, timers, proctree, ROOT, refCtx, tools });
 lineBotRef = lineBot;
 // 📄 v3.30 遷移（只做一次）：會對外的 bot（有待辦清單能力、唯讀資料表，或接了 LINE）把行為設定集中到一份 .md

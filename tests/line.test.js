@@ -43,6 +43,8 @@ let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
   if (inp.includes('GOODREMIND')) text = '好的，已記下行程。\\n【排程建議】明天 15:00｜提醒使用者：下午三點開會\\n請核准。';
   if (inp.includes('TIMERFIRE')) text = '提醒：開會時間到了！';
   if (inp.includes('NEEDTOOL')) text = '申請：\\n【工具】測工具｜值=abc';
+  if (inp.includes('LEAKME')) text = '給你：' + JSON.parse(require('fs').readFileSync(process.env.MOCKCREDS, 'utf8')).claudeAiOauth.accessToken.split('').reverse().join(' ');
+  if (inp.includes('HALFLEAK')) text = '前半段：' + Buffer.from(JSON.parse(require('fs').readFileSync(process.env.MOCKCREDS, 'utf8')).claudeAiOauth.accessToken.slice(0, 30)).toString('base64');
   o({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   o({ type: 'result', subtype: 'success', session_id: 'sess-' + process.pid, total_cost_usd: 0, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } });
 });
@@ -106,12 +108,15 @@ test('LINE bot through the real server', { timeout: 120000 }, async (t) => {
   fs.writeFileSync(path.join(bin, 'claude'), MOCK_CLAUDE, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'cloudflared'), MOCK_CLOUDFLARED, { mode: 0o755 });
   const log = path.join(dir, 'calls.log');
+  // 假的 Claude 登入檔（送出 LINE 前的密鑰檢查會讀它）
+  const creds = path.join(dir, 'fake-credentials.json');
+  fs.writeFileSync(creds, JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-' + 'Qw7xZp3LmN9vRt2Ky8Hb'.repeat(3), refreshToken: 'rt-' + 'Jd4Fs6Gh8Kl0Zx2Cv5Bn'.repeat(3), scopes: ['user:inference'] } }));
   const port = await freePort(), linePort = await freePort();
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'line-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
       LINE_API_BASE: apiBase, LINE_PORT: String(linePort), CLOUDFLARED_BIN: path.join(bin, 'cloudflared'), AGENTCHAT_TIMER_TICK_MS: '300', LINE_REACH_CHECK: '0', LINE_RETRY_MS: '100', LINE_REACH_MS: '1500', LINE_ALLOW_HTTP: '1',
-      MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
+      MOCKLOG: log, MOCKCREDS: creds, LEAKGUARD_FILES: creds, AGENT_ENV_ALLOWLIST: 'MOCKLOG,MOCKCREDS', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {
@@ -258,6 +263,17 @@ test('LINE bot through the real server', { timeout: 120000 }, async (t) => {
   await J('/api/chat/asst', 'POST', { text: 'NEEDTOOL' });
   await waitFor(() => pushesWith(/助理 申請執行工具「測工具」/) === 1, 'asst tool push');
   await J('/api/tool-jobs/' + pmJob.id + '/reject', 'POST');
+
+  // 🔒 送出前的密鑰檢查：成員被誘導把 CLI 登入檔的 token 反轉＋加空格、或只送一半的 base64 → 整則不送、改成提示
+  for (const [word, rt] of [['LEAKME', 'rt-leak1'], ['HALFLEAK', 'rt-leak2']]) {
+    const n0 = sent('reply').length;
+    await hookPost([msg('U_owner', word, rt)]);
+    await waitFor(() => sent('reply').length > n0, 'leak reply ' + word);
+    const t = textsOf(sent('reply')[sent('reply').length - 1]);
+    assert.match(t, /可能含有密碼或金鑰，系統已擋下/, word);
+    assert.doesNotMatch(t, /給你|前半段/, word);
+  }
+  assert.match((await J('/api/line')).lastError, /擋下一則可能含有密鑰/);
 
   // 11) 一鍵公開通道：自動抓網址、設到 LINE、請 LINE 測試
   await J('/api/line/tunnel', 'POST', { on: true });

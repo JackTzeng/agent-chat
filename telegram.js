@@ -525,6 +525,9 @@ exports.start = function start(ctx) {
     for (const id of pushRecipients()) await say(id, '📝 ' + p.byName + ' 提出修改提案 #' + p.id + '：' + p.file + '（＋' + p.add + ' －' + p.del + ' 行）' + (p.reason ? '\n原因：' + p.reason : '') +
       '\n\n' + p.diff + '\n\n核准請傳 /md ' + p.id + ' ok，不要請傳 /md ' + p.id + ' no（核准後才會寫入，舊版會備份）');
   });
+  listen('line-leak', async ({ group }) => {
+    for (const id of pushRecipients()) await say(id, '🔒 LINE：擋下一則可能含有密碼或金鑰的回覆（' + (group ? '群組' : '一對一') + '），沒有送出。請到網頁看那位成員的對話紀錄，確認它讀了什麼。');
+  });
   listen('line-person', async ({ req }) => {
     for (const id of pushRecipients()) await say(id, '👥 LINE 群組有人想使用 bot：' + req.name + '（#' + req.no + '）\n\n核准請傳 /line ' + req.no + ' ok，不要請傳 /line ' + req.no + ' no（沒核准前，他叫 bot 不會交給 AI）');
   });

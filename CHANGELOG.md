@@ -1,5 +1,11 @@
 # 更新紀錄
 
+## v3.50.1（2026-12-03）
+- 🔒 **送出 LINE 前的密鑰檢查更難繞過**（資安審查 #2）：成員如果被檔案、網頁、試算表內容誘導，把讀到的密鑰拆開送出去，之前的遮蔽只認得原樣。新的 `leakguard.js` 會把回覆去掉空白與符號、反轉、把 base64／hex 片段解碼後再比對，密鑰任何連續 16 個字出現就算；**偵測到就整則不送**，改成「⚠️ 這則回覆可能含有密碼或金鑰，系統已擋下沒有送出」，管理者的 Telegram 會收到通知，💚 LINE 的「最近的問題」也會顯示
+  - 比對的密鑰：Agent Chat 自己的（LINE、Telegram、待辦密鑰、成員環境變數裡名稱是 TOKEN／SECRET／PASSWORD／KEY 結尾的）＋這台電腦上 CLI 的登入檔（`~/.claude/.credentials.json`、`~/.codex/auth.json`、`~/.gemini/oauth_creds.json`，只讀進記憶體、改了會重讀）
+  - 遮蔽格式多了 JWT（`eyJ…`，Codex 的登入 token 是這種）
+- ⚠️ **Codex 成員接 LINE 群組會顯示警告**：Codex 的唯讀沙箱只擋寫，讀檔擋不住。群組成員可信所以不擋，但建議群組改用 Claude（plan）或 agy 唯讀成員
+
 ## v3.50.0（2026-12-03）
 - 📦 **Skill 可以整個 repo 一次裝**：貼一個含很多 Skill 的 repo（例如 `addyosmani/agent-skills`），選擇卡多了「📦 全部安裝（N 個）」
   - 一樣先下載檢查：一張卡列出所有 Skill、合併的檔案清單、**全部的可執行腳本**；按一次「核准安裝」就全部裝到同一個位置
