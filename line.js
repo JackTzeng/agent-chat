@@ -289,6 +289,12 @@ function create(ctx) {
   // 先試 reply（免費、不算則數）；token 過期、已用過或沒有，就用 push
   async function send(userId, text, tok, options) {
     // 🔒 最後一道防線：任何送出 LINE 的文字都先遮蔽已知的密鑰（bot token、channel secret、Sheet 密鑰、成員環境變數…）
+    // 遮蔽只認得原樣；成員被誘導時可能把密鑰拆開、反轉、base64 再送出 → 先用 leakguard 檢查，看起來含有密鑰就整則不送
+    if (ctx.leaks && ctx.leaks(String(text || ''))) {
+      note('擋下一則可能含有密鑰的回覆（沒有送出）。請到網頁看這位成員的對話紀錄，確認它讀了什麼');
+      if (ctx.hooks) ctx.hooks.emit('line-leak', { to: userId, group: !!(tok && tok.group) });
+      text = '⚠️ 這則回覆可能含有密碼或金鑰，系統已擋下沒有送出。';
+    }
     if (ctx.redact) text = ctx.redact(String(text || ''));
     const parts = chunk(text);
     if (!parts.length) return { ok: true };

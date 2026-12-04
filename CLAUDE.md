@@ -19,8 +19,9 @@
 - `maint.js` 🔧 維運：`agent.maintains`（照顧哪些成員）；`contextFor` 附設定檔／錯誤回報／稽核紀錄（server.js `startRun` 注入、hash 去重）；回覆裡的「【修改設定檔】」→ `state.mdProposals` 提案 → 核准才寫入（`/api/md-proposals`、Telegram `/md`、hook `md-proposal`），寫前備份、檔案 hash 不同就拒絕
 - 🐞 錯誤回報：`data/feedback.jsonl`（只增不改，`addFeedback`，bot 回覆存 3000 字）＋處理狀態 `state.feedbackStatus`（`setFeedbackStatus`）；`/api/feedback`、側邊欄「🐞 錯誤回報」、Telegram `/fb`
 - `afterturn.js` ⚙️ 每輪結束後執行（沙箱外，獨立成員）：`agent.afterTurn`（command／args／ifChanged／timeoutSec／pin＋`approvedHash`／`approvedFiles`）；`startRun` 呼叫 `before()` 記下監看檔，`done` hook 呼叫 `after()`；同成員單一執行＋合併；🔒 指紋不符就不執行（`/api/agents/:id/afterturn/approve` 重新核准）；結果 `appendAudit` 寫稽核紀錄，失敗用 `logExchange` 提示
-- `skills.js` 🧩 Skill：成員回覆【安裝 Skill】→ 下載 GitHub tar.gz（`SKILL_TARBALL_BASE` 可換，測試用）→ 檢查（檔案、腳本）→ 使用者核准 → 複製到 `.claude/skills`；移除＝搬到 `data/skills-trash`
+- `skills.js` 🧩 Skill：成員回覆【安裝 Skill】→ 下載 GitHub tar.gz（`SKILL_TARBALL_BASE` 可換，測試用）→ 檢查（檔案、腳本）→ 使用者核准 → 複製到 `.claude/skills`；移除＝搬到 `data/skills-trash`。🔴 v3.51.0 `autoExec(skill)` 掃 SKILL.md 開頭 hooks／allowed-tools／shell 與內文「!`指令`」→ `req.gate`（沒 `cleared` 就 `approve` 回 409）；放行＝`clearGate`（網頁 `/clear` 要 `verifyPassword`）或 `agentVerdict`（server.js `requestSkillReview`：`skillReviewer` 旗標＋`caps.of` 唯讀、`trust: 'group'`、`opts.skillReview`／`skillReviewId`，close handler 解析【Skill 審查】）；`prepareAll` 跳過紅燈的
 - `tools.js` 🧩 工具模組（v3.49）：成員自己的工具定義 `data/members/<id>/tools/<名稱>.md`（指令、參數範本 `{參數}`、工作資料夾、規則／選項、預設、逾時、同時執行、核准、結果資料夾、鎖定、完成後通知成員；`parseToolMd`／`checkDef`（白名單＋每個參數要有規則）／`buildArgv`（值整段符合規則、不經 shell））。回覆【工具】名稱｜參數=值（`parseReply`、`fromReply`，`allowAction(agent, 'tool')`：有工具才收、群組不收）→ `state.toolJobs`（wait→queued→running→done／failed／cancelled／rejected／interrupted）→ 核准（網頁「🧩 工具工作」`/api/tool-jobs/:id/approve`、Telegram `/tool`、管理者 LINE「核准工具 N」）時記指紋 `fingerprint`，開始前再比；hook `tool-job`；跑完 `appendAudit` type tool＋`dispatch(agent, '【工具完成（系統通知…）】', { via: 'tool' })`；關閉時 `stopAll` 標中斷、重開 running→interrupted；v3.49.1 `statusText(agentId)` 每輪附在訊息（server.js `buildPrompt`，不放去重的開頭說明）、`parseProgress`（JSON 行有數字 progress → `j.progress`，不進 tail）、LINE 只通知／核准 `isLineAgent`（`line.agentId` 或群組成員）的工具工作
+- `leakguard.js` 🔒 送出 LINE 前的密鑰檢查（v3.50.1）：`create({ secrets, files })` → `leaks(text)`；去空白符號、反轉、base64／hex 解碼後比對密鑰的任何連續 16 個英數字；密鑰＝server.js 提供的設定密鑰＋CLI 登入檔的 token（`credentialFiles()`，`LEAKGUARD_FILES` 可換，測試用）。line.js `send()` 偵測到就整則換成提示、`note()`＋hook `line-leak`（Telegram 通知）
 - `outbox.js` 📮 通知補送：LINE／Telegram 第一次直接送，暫時性失敗（連不上、5xx、Telegram 429）才 `outbox.add()` 存進 `state.outbox`，背景退避重送；頻道由各模組 `register('line'|'tg:main'|'tg:<成員id>', fn)`。待辦寫入用 `opId` 冪等（`todo.js` 的 `write()`＋`Code.gs` 的 CacheService）
 - `clistatus.js` 🧰 CLI 狀態頁（登入、MCP、成員用得到哪些；只看不改，只跑不耗額度的查詢指令，不回傳指令參數／網址／金鑰）
 - `diag.js`／`updater.js`／`launcher.js`／`localsettings.js`／`proctree.js` 問題回報、一鍵更新、啟動器（結束碼 75＝重新啟動）、個人設定、子程式樹關閉
@@ -29,7 +30,7 @@
 
 ## 開發慣例
 - 不加任何 npm 相依套件；Node 18+。
-- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 30 檔全過。
+- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 31 檔全過。
 - 測試會把原始碼複製到暫存資料夾跑真的伺服器：清單由 `tests/_files.js` 自動列出 repo 根目錄所有 `.js`（`copyServer(dir, [其他檔案])`），新增模組**不用**再改測試檔；非 .js 的檔案（例如 `agents.example.json`、`templates/…`）才要在呼叫時列出。
 - 測試用「假 CLI」（`tests/*.test.js` 裡的 MOCK_*）加真的伺服器，環境變數：`CLAUDE_BIN`／`CODEX_BIN`／`AGY_BIN`、`AGENTCHAT_NO_UPDATE_CHECK=1`、`AGENT_ENV_ALLOWLIST`。
 - 發版：同步改 `server.js` 的 `VERSION`、`public/index.html` 的 `UI_VERSION`、`CHANGELOG.md`（最上面加一節）、必要時 `README.md`；commit 訊息用「v3.x.y：做了什麼」；推到 `main`。使用者在網頁按「⬆️ 更新／重新啟動」取得新版（updater 遇到已追蹤檔案被改動會拒絕更新，所以**開發請用另一個 clone，不要直接改正在跑的那個資料夾**）。
