@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { codexSkillDirs, codexUserSkills } = require('./codexskills');
 
 const MAX_DOWNLOAD = 30 * 1024 * 1024;   // 下載的壓縮檔上限
 const MAX_UNPACKED = 120 * 1024 * 1024;  // 解壓後上限
@@ -406,7 +407,12 @@ function create(ctx) {
 
   // 每位成員用得到哪些：Claude 成員＝全域＋自己工作資料夾的；有限制工具／最小權限且沒有 Skill 工具的用不到
   function memberSkills(a, roots) {
-    if (a.engine !== 'claude') return { skills: [], note: a.engine === 'codex' ? 'Codex 的 Skill 位置還沒在你的電腦上確認' : 'agy 的 Skill 位置還沒在你的電腦上確認' };
+    if (a.engine === 'codex') {
+      const dirs = codexSkillDirs(a.cwd), found = dirs.filter((d) => fs.existsSync(d));
+      const names = [...new Set(found.flatMap((d) => scan(d).map((s) => s.name)))].sort();
+      return { skills: names, dirs: found, note: names.length ? '讀自 ' + found.join('、') : 'Codex 讀 ' + dirs[dirs.length - 1] + ' 和工作資料夾的 .agents' + path.sep + 'skills；Agent Chat 的安裝只裝給 Claude，要給 Codex 用請把 Skill 資料夾複製過去' };
+    }
+    if (a.engine !== 'claude') return { skills: [], note: 'agy 的 Skill 位置還沒在你的電腦上確認' };
     const g = roots.find((r) => r.key === 'global'), p = roots.find((r) => r.cwd && path.resolve(r.cwd) === path.resolve(a.cwd));
     let names = [...new Set([...(g ? g.skills : []), ...(p ? p.skills : [])].map((s) => s.name))];
     let note = '';
@@ -417,8 +423,8 @@ function create(ctx) {
   }
   function snapshot() {
     const roots = targets().map((t) => ({ key: t.key, label: t.label, root: t.root, cwd: t.cwd || null, skills: scan(t.root) }));
-    const extra = [['Codex', path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'skills')], ['agy', path.join(os.homedir(), '.gemini', 'antigravity', 'skills')]]
-      .map(([cli, dir]) => ({ cli, root: dir, found: fs.existsSync(dir), skills: scan(dir) }));
+    const extra = [['Codex', codexUserSkills(), false], ['agy', path.join(os.homedir(), '.gemini', 'antigravity', 'skills'), true]]
+      .map(([cli, dir, unconfirmed]) => ({ cli, root: dir, found: fs.existsSync(dir), unconfirmed, skills: scan(dir) }));
     const members = ctx.agents().map((a) => ({ id: a.id, name: a.name, engine: a.engine, ...memberSkills(a, roots) }));
     const reqs = S.skillReqs.slice(0, 20).map((r) => ({ ...r, spec: undefined, fromName: r.from ? (ctx.agentById(r.from) || {}).name || r.from : null }));
     return { roots, extra, members, requests: reqs, pending: S.skillReqs.filter((r) => ['ready', 'choose'].includes(r.status)).length, targets: targets().map((t) => ({ key: t.key, label: t.label })) };

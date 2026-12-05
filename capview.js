@@ -79,7 +79,7 @@ function build(agent, h = {}) {
     skills: h.skills || null,
   };
   if (!noFilesByDesign && /不能(讀|讀取|讀寫)[^。\n]{0,8}檔|不讀(任何)?檔/.test(persona)) warnings.push('人設寫「不能讀檔」，但 ' + engineName + ' 實際讀得到工作資料夾' + ((h.folders || []).length ? '和額外資料夾' : '') + '（要嘛改人設，要嘛收緊權限）');
-  if (a.engine !== 'claude' && h.skills && (h.skills.skills || []).length) warnings.push(engineName + ' 不讀 Claude 的 Skill，裝了也用不到');
+  if (a.engine === 'agy' && h.skills && (h.skills.skills || []).length) warnings.push(engineName + ' 不讀 Claude 的 Skill，裝了也用不到');
   // ④ 管道
   const channels = [];
   if (h.line && h.line.group) channels.push('💚 LINE 群組（同事一對一也由它回應）');

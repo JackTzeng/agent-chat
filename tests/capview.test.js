@@ -34,7 +34,7 @@ test('助理的能力清單：資料、動作行、CLI、落差警告', () => {
   assert.match(r.cli.read, /工作資料夾、\\\\srv\\藥典（唯讀）/);
   assert.ok(r.warnings.some((w) => /人設寫「不能讀檔」，但 Codex 實際讀得到/.test(w)));
   assert.ok(r.warnings.some((w) => /資料表「舊表」沒有判讀規則/.test(w)));
-  assert.ok(r.warnings.some((w) => /Codex 不讀 Claude 的 Skill/.test(w)));
+  assert.ok(!r.warnings.some((w) => /不讀 Claude 的 Skill/.test(w)), 'Codex 的 Skill 是讀自己的 .agents/skills，列出來的就用得到');
   assert.ok(r.channels.some((c) => /LINE 群組/.test(c)));
   // 有待辦清單能力、人設卻沒寫動作行格式 → 警告
   const r2 = capview.build({ ...a, persona: '你是助理' }, { todoKeeper: true, caps: {} });
