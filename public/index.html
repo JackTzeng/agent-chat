@@ -240,6 +240,17 @@
   .hn-add { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
   .hn-add input { flex: 1; min-width: 180px; }
   .tlist button { text-align: left; display: flex; gap: 8px; align-items: center; }
+  .taskcrit { max-width: 900px; margin: 0 auto 6px; display: none; }
+  .taskcrit.show { display: block; }
+  .taskcrit textarea { width: 100%; box-sizing: border-box; font-size: 13px; }
+  .runs { margin: 10px 0 14px; border-left: 2px solid var(--line); padding-left: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .runs .run { font-size: 13px; }
+  .runs .run .rh { display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+  .runs .run small { color: var(--muted, #888); }
+  .runs .run .rh .spacer { flex: 1; }
+  .runs .run .rs { white-space: pre-wrap; color: var(--muted, #888); margin-top: 2px; }
+  .runs .run.bad .rh b { color: var(--err); }
+  .crit-list { margin: 4px 0 10px 18px; padding: 0; }
   /* 附件 */
   .attach-btn { padding: 6px 10px; font-size: 16px; align-self: flex-end; }
   .chips { max-width: 900px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -342,6 +353,7 @@
     <div class="dropzone" id="dropzone">放開以附加檔案 📎</div>
     <div class="composer">
       <div class="modebar" id="modebar"></div>
+      <div class="taskcrit" id="taskCritBox"><textarea id="taskCrit" rows="2" placeholder="完成標準（選填，一行一項）：做到哪些事才算完成，例如「報告存成 report.md」「所有測試通過」"></textarea></div>
       <div class="chips" id="chips"></div>
       <div class="box">
         <button class="attach-btn" id="attachBtn" title="附加檔案（也可以直接拖曳或 Ctrl+V 貼上）">📎</button>
@@ -378,7 +390,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.51.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.52.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -617,6 +629,7 @@ function renderModebar() {
   $('modebar').querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => { sendMode = b.dataset.mode; renderModebar(); $('input').focus(); }));
   const btn = $('sendBtn');
   btn.textContent = MODE_BTN[sendMode] || '送出'; btn.className = 'primary'; btn.disabled = false;
+  $('taskCritBox').classList.toggle('show', current === ALL && sendMode === 'task'); // 開始任務時可以順便寫完成標準
   // 停止按鈕：單一成員畫面停止這位；全員畫面停止全部
   const stopVisible = current === ALL ? agents.some((a) => a.busy) : !!(agentOf(current) || {}).busy;
   $('stopBtn').style.display = stopVisible ? 'inline-block' : 'none';
@@ -776,7 +789,9 @@ async function send() {
   const done = () => { $('input').value = ''; autoGrow(); clearAttach(); };
   try {
     if (mode === 'task') {
-      done(); await api('/api/tasks', { method: 'POST', body: JSON.stringify({ goal: text, teamId: TEAM_SEL }) }); toast('✅ ' + ((curTeam() || {}).name || '') + ' 的任務開始');
+      const criteria = $('taskCrit').value;
+      done(); await api('/api/tasks', { method: 'POST', body: JSON.stringify({ goal: text, teamId: TEAM_SEL, criteria }) }); $('taskCrit').value = '';
+      toast('✅ ' + ((curTeam() || {}).name || '') + ' 的任務開始');
     } else if (mode === 'reply') {
       done(); await api('/api/tasks/' + t.id + '/reply', { method: 'POST', body: JSON.stringify({ text }) });
     } else if (mode === 'note') {
@@ -1625,7 +1640,7 @@ function renderTaskbar() {
         <div class="tb-hint">${esc(t.note || '在下方輸入框回覆，任務就會繼續；或停止任務。')}</div></div>`;
     }
     el.innerHTML = tabs + `<div class="tb-row"><span class="tb-title">📋 任務 #${t.id}：${esc(t.title)}</span>
-      <span class="tb-badge ${t.status}">${STATUS_ICON[t.status] || ''} ${esc(t.statusText)}</span><span class="tb-hint">交接 ${t.turns} 次</span>
+      <span class="tb-badge ${t.status}">${STATUS_ICON[t.status] || ''} ${esc(t.statusText)}</span><span class="tb-hint">交接 ${t.turns} 次｜完成標準：${(t.criteria || []).length ? t.criteria.length + ' 項' : '尚未定義'}</span>
       <span class="spacer"></span><button class="danger" id="tbStop">⏹ 停止任務</button>${tools}</div>
       <div class="pipe">${pipe}</div>${card}`;
     if ($('tbPending')) $('tbPending').appendChild(renderMarkdown(t.pending.content || '', t.pending.from));
@@ -1783,6 +1798,38 @@ async function taskAction(id, act, body) {
   try { await api('/api/tasks/' + id + '/' + act, { method: 'POST', body: JSON.stringify(body) }); }
   catch (e) { toast(e.message); }
 }
+// 🧵 執行紀錄：每一輪誰做、結果、想做什麼、花多久、改了哪些檔案（data/tasks/runs/<id>.jsonl）
+const RUN_OUT = { ok: '✅', error: '⚠️ 出錯', stopped: '⏹ 停止', interrupted: '⚡ 被插話', paused: '⏸ 專案暫停' };
+const RUN_INTENT = { handoff: '交接', final: '完成總結', question: '提問', reply: '回覆' };
+function runsHtml(runs, task) {
+  const nm = (id) => { const a = agentOf(id); return a ? a.name : (id || ''); };
+  const tm = task && TEAMS.find((x) => x.id === task.teamId), stages = (tm && tm.workflow && tm.workflow.stages) || [];
+  const stName = (id) => (stages.find((x) => x.id === id) || {}).name || id;
+  const row = (r) => {
+    let head = '', body = '', bad = false;
+    if (r.type === 'turn') {
+      bad = r.outcome === 'error';
+      head = `<b>第 ${r.n || '?'} 輪</b> ${esc(nm(r.agent))}${r.stage ? '<small>（' + esc(stName(r.stage)) + '）</small>' : ''} ${esc(RUN_OUT[r.outcome] || r.outcome || '')}` +
+        (r.intent ? ' · ' + esc(RUN_INTENT[r.intent] || r.intent) + (r.to ? ' → ' + esc(r.to) : '') : '') +
+        (r.ms ? ' · ' + fmtMs(r.ms) : '') + (r.tokens ? ' · ' + fmtTok(r.tokens) + ' tokens' : '') +
+        (r.exitCode != null && r.exitCode !== 0 ? ' · 結束碼 ' + r.exitCode : '') + ((r.changes || []).length ? ' · 改了 ' + (r.changes.length + (r.moreChanges || 0)) + ' 個檔案' : '') +
+        (r.legacy ? ' <small>（舊紀錄重建）</small>' : '');
+      body = [r.error, r.note ? '指示：' + r.note : '', r.summary].filter(Boolean).join('\n');
+    } else if (r.type === 'checks') { bad = !r.ok; head = `<b>🧪 自動檢查${r.ok ? '通過' : '沒通過'}</b>`; body = r.text || ''; }
+    else if (r.type === 'decision') { head = `<b>${r.decision === 'approved' ? '✅ 使用者核准' + (r.final ? '（驗收）' : '') : '↩️ 使用者退回'}</b>`; body = r.text || ''; }
+    else if (r.type === 'reply') head = `<b>💬 使用者回覆</b> ${esc(nm(r.to))}`, body = r.text || '';
+    else if (r.type === 'restart') { bad = true; head = '<b>🔄 伺服器重新啟動</b>'; body = r.text || ''; }
+    else if (r.type === 'stopped') head = '<b>⏹ 任務停止</b>';
+    else head = esc(r.type);
+    if (body.length > 400) body = body.slice(0, 400) + '…';
+    return `<div class="run${bad ? ' bad' : ''}"><div class="rh">${head}<span class="spacer"></span><small>${fmtTime(r.ts)}</small></div>${body ? '<div class="rs">' + esc(body) + '</div>' : ''}</div>`;
+  };
+  const crit = task && (task.criteria || []).length ? '<ul class="crit-list">' + task.criteria.map((c) => '<li>' + esc(c) + '</li>').join('') + '</ul>' : '<p class="help">完成標準：尚未定義</p>';
+  const blocked = task && task.blocked && ['running', 'awaiting_approval', 'waiting_user', 'error'].includes(task.status) ? `<p class="help">目前卡在：${esc(task.blockedText || '')}${task.blocked.text ? '｜' + esc(task.blocked.text) : ''}</p>` : '';
+  return `<h3>#${task ? task.id : ''} ${esc(task ? task.title : '')}${task && task.archived ? ' <small>（已封存）</small>' : ''}</h3><b>完成標準</b>${crit}${blocked}` +
+    `<details ${runs.length <= 12 ? 'open' : ''}><summary><b>🧵 執行紀錄</b>（${runs.filter((r) => r.type === 'turn').length} 輪）</summary>` +
+    (runs.length ? '<div class="runs">' + runs.map(row).join('') + '</div>' : '<p class="help">還沒有執行紀錄</p>') + '</details>';
+}
 async function openTaskHistory() {
   try { TASKS = await api('/api/tasks'); } catch (e) { toast(e.message); return; }
   const list = TASKS.tasks || [];
@@ -1793,8 +1840,11 @@ async function openTaskHistory() {
   $('modal').classList.add('wide');
   $('th_close').onclick = closeModal;
   document.querySelectorAll('[data-t]').forEach((b) => (b.onclick = async () => {
-    try { const d = await api('/api/tasks/' + b.dataset.t); $('tdetail').innerHTML = ''; $('tdetail').appendChild(renderMarkdown(d.markdown, agents[0] && agents[0].id)); }
-    catch (e) { toast(e.message); }
+    try {
+      const d = await api('/api/tasks/' + b.dataset.t); $('tdetail').innerHTML = '';
+      $('tdetail').insertAdjacentHTML('beforeend', runsHtml(d.runs || [], d.task));
+      $('tdetail').appendChild(renderMarkdown(d.markdown, agents[0] && agents[0].id));
+    } catch (e) { toast(e.message); }
   }));
 }
 

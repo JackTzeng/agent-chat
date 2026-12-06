@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.51.0';
+const VERSION = '3.52.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -1333,7 +1333,7 @@ function startRun(agent, userText, opts = {}) {
       emit({ kind: 'tool', text: '⏸ 專案暫停，這一輪先停下（重啟後會接著做）' });
       finish();
       hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: true, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
-      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停');
+      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停', run, 'paused');
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
       if (rec && opts.via !== 'timer') rec.restart.push({ agentId: agent.id, text: userText,
@@ -1349,7 +1349,7 @@ function startRun(agent, userText, opts = {}) {
       emit({ kind: 'tool', text: urgent ? '⚡ 收到 ' + ((agentById(urgent.opts.from) || {}).name || '同事') + ' 的緊急派工，這一輪先暫停' : '⚡ 使用者插話，這一輪先暫停' });
       finish();
       hooks.emit('done', { outcome: run.outcome, agent, timerId: null, stopped: false, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
-      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, urgent ? urgent.text : run.interrupt.text);
+      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, urgent ? urgent.text : run.interrupt.text, run, 'interrupted');
       if (agent.engine === 'codex') setTimeout(readCodexUsage, 500);
       if (urgent) {
         // 先做緊急的事（照它自己的任務與對話），做完再接著原本被打斷的工作
@@ -2498,8 +2498,8 @@ const server = http.createServer(async (req, res) => {
     // ---- 任務 ----
     if (p === '/api/tasks' && req.method === 'GET') return send(res, 200, { active: tasks.active() || null, actives: tasks.actives(), tasks: tasks.list() });
     if (p === '/api/tasks' && req.method === 'POST') {
-      const { goal, teamId } = await readBody(req);
-      try { const t = tasks.start(goal, 'web', teamId); return send(res, 200, { ok: true, id: t.id }); }
+      const { goal, teamId, criteria } = await readBody(req);
+      try { const t = tasks.start(goal, 'web', teamId, { criteria }); return send(res, 200, { ok: true, id: t.id }); }
       catch (e) { return send(res, 400, { error: e.message }); }
     }
     if ((m0 = p.match(/^\/api\/tasks\/(\d+)$/)) && req.method === 'GET') {
