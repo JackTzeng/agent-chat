@@ -146,8 +146,17 @@ test('task runs: migration, archive, restart, criteria, blocked, per-turn record
   store = JSON.parse(fs.readFileSync(path.join(data, 'tasks.json'), 'utf8'));
   assert.equal(store.tasks.length, 100);
   assert.ok(fs.readFileSync(path.join(data, 'tasks', 'archive.jsonl'), 'utf8').includes('"id":7,'));
-  // v3.52.0 成員收到的提示詞不變：完成標準還不會出現在 prompt 裡
-  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /CRIT-ALPHA/);
+  // v3.52.1 任務簡報：每輪附在訊息裡（目標、完成標準、最近幾輪、前面的交接）；開頭說明不再放目標
+  const prompts = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).prompt).filter((p) => /任務簡報 #\d+/.test(p) && p.includes('#' + id));
+  assert.equal(prompts.length, 5);
+  assert.match(prompts[0], /目標：就是下面這則使用者訊息/);
+  assert.match(prompts[0], /完成標準（全部做到才算完成）：\n- 報告存成 CRIT-ALPHA\.md\n- 所有測試通過/);
+  assert.doesNotMatch(prompts[0], /【目前任務 #\d+】\n寫一份報告/);
+  assert.match(prompts[1], /目標：寫一份報告/);
+  assert.match(prompts[1], /最近幾輪：\n- 第 1 輪 .+：提問｜請問報告要用什麼格式/);
+  assert.match(prompts[2], /前面階段的交接（最近 1 次）：\n- 規劃 → 實作/);
+  assert.match(prompts[2], /「實作」階段（你負責）/);
+  assert.ok(prompts.every((p) => p.indexOf('任務簡報') < p.lastIndexOf('【')), 'brief comes before the message');
   // 列表帶新欄位
   const list = await api('/api/tasks');
   const li = list.tasks.find((x) => x.id === id);

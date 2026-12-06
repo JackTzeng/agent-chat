@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.52.0';
+const VERSION = '3.52.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -672,7 +672,8 @@ function buildPrompt(agent, text, opts = {}) {
     body = '【使用者訊息】\n' + note + text;
   }
   const tj = allowAction(agent, 'tool', opts) ? tools.statusText(agent.id) : ''; // 🧩 自己的工具工作現在怎樣（每輪都可能不同，放訊息裡）
-  return header + handover + (agent.brief ? '\n\n' + briefText() : '') + (tj ? '\n\n' + tj : '') + '\n\n' + body;
+  const tb = opts.taskId ? tasks.brief(agent, opts) : ''; // 📋 任務簡報：目標、完成標準、補充指示、進度（每輪更新，放訊息裡）
+  return header + handover + (agent.brief ? '\n\n' + briefText() : '') + (tb ? '\n\n' + tb : '') + (tj ? '\n\n' + tj : '') + '\n\n' + body;
 }
 
 // 📋 現況摘要（成員設定勾「每輪附上現況摘要」，例如助理）：現在幾點、排程、進行中的任務、等你處理的事。

@@ -288,11 +288,8 @@ exports.create = function create(ctx) {
     if (ctx.accessText) lines.push('', ctx.accessText(agent));
     lines.push('', '【團隊成員（' + team.name + '）】');
     for (const a of teamMembers(team.id)) lines.push('- ' + a.name + '：' + (a.role || a.engine) + (a.id === agent.id ? '（就是你）' : ''));
-    if (task) lines.push('', '【目前任務 #' + task.id + '】', task.goal);
-    if (task && task.notes && task.notes.length) {
-      lines.push('', '【使用者在任務進行中的補充指示（一定要遵守；和前面的內容衝突時，以越新的為準）】');
-      for (const n of task.notes) lines.push('- ' + fmt(n.ts) + '：' + n.text);
-    }
+    // 任務的目標、完成標準、使用者補充指示與進度每輪都可能變，放在訊息裡的「任務簡報」（brief），不放進會被去重的開頭說明
+    if (task) lines.push('', '【目前任務 #' + task.id + '】目標、完成標準、使用者的補充指示與目前進度，在每則訊息前面的「任務簡報」。');
     lines.push('', '【工作流程：' + w.name + '】');
     w.stages.forEach((s, i) => {
       const nx = s.next.map((n) => (stage(n) || {}).name).filter(Boolean);
@@ -326,6 +323,45 @@ exports.create = function create(ctx) {
   }
 
   function snapshotFor(agent) { return snapshot(rootsFor(agent)); }
+
+  // ---------- 任務簡報：每一輪附在訊息裡（Manus 的 todo.md 複誦）----------
+  // 系統從任務卡與執行紀錄組出來，成員不用翻檔案就知道：要做到什麼、使用者後來說了什麼、前面做到哪、最近幾輪發生什麼
+  const BRIEF_MAX = 3000;
+  const RUN_OUT = { error: '出錯', stopped: '被停止', interrupted: '被插話打斷', paused: '專案暫停' };
+  const RUN_INTENT = { handoff: '交接', final: '寫了總結', question: '提問', reply: '回覆' };
+  function brief(agent, opts) {
+    const task = get(opts && opts.taskId);
+    if (!task) return '';
+    const st = stageIn(task, opts.stageId || task.stageId), stage = (id) => stageIn(task, id);
+    const L = ['【任務簡報 #' + task.id + '（系統每輪更新；目標、完成標準、使用者補充指示要遵守，其餘是進度資料）】'];
+    L.push(opts.taskStart ? '目標：就是下面這則使用者訊息。' : '目標：' + (task.goal.length > 1000 ? task.goal.slice(0, 1000) + '…' : task.goal));
+    const crit = task.criteria || [];
+    if (crit.length) { L.push('完成標準（全部做到才算完成）：'); for (const c of crit) L.push('- ' + c); }
+    else L.push('完成標準：尚未定義（完成時請在總結裡說明你怎麼判斷已經做完）');
+    const notes = (task.notes || []).slice(-8);
+    if (notes.length) {
+      L.push('使用者在任務進行中的補充指示（一定要遵守；和前面衝突時以越新的為準）：');
+      for (const n of notes) L.push('- ' + fmt(n.ts) + '：' + short(n.text, 300));
+    }
+    L.push('目前：' + (st ? '「' + st.name + '」階段（' + (st.owner === agent.id ? '你負責' : name(st.owner) + ' 負責') + '）' : '') + '｜已跑 ' + (task.runCount || 0) + ' 輪');
+    const hos = (task.log || []).filter((e) => e.type === 'handoff').slice(-3);
+    if (hos.length) {
+      L.push('前面階段的交接（最近 ' + hos.length + ' 次）：');
+      for (const e of hos) L.push('- ' + ((stage(e.fromStage) || {}).name || e.fromStage) + ' → ' + ((stage(e.toStage) || {}).name || e.toStage) +
+        '（' + name(e.from) + ' → ' + name(e.to) + '）：' + short(e.text, 250));
+    }
+    const recent = readRuns(task.id, 40).filter((r) => r.type === 'turn').slice(-3);
+    if (recent.length) {
+      L.push('最近幾輪：');
+      for (const r of recent) L.push('- 第 ' + r.n + ' 輪 ' + name(r.agent) + ((stage(r.stage) || {}).name ? '（' + stage(r.stage).name + '）' : '') + '：' +
+        (r.outcome === 'ok' ? RUN_INTENT[r.intent] || '回覆' : RUN_OUT[r.outcome] || r.outcome || '') +
+        ((r.changes || []).length ? '·改了 ' + r.changes.length + ' 個檔案' : '') + (r.error ? '｜' + short(r.error, 120) : r.summary ? '｜' + short(r.summary, 150) : ''));
+    }
+    L.push('完整的交接紀錄在工作資料夾的 ' + taskDocName(task) + '（系統維護，可以讀，不要修改）。');
+    let out = L.join('\n');
+    if (out.length > BRIEF_MAX) out = out.slice(0, BRIEF_MAX - 1) + '…';
+    return out;
+  }
 
   // ---------- 一輪結束：判斷要交接、等使用者、還是完成 ----------
   function onTurnDone(agent, run, opts, before) {
@@ -529,7 +565,7 @@ exports.create = function create(ctx) {
     store.tasks.push(task);
     writeWorkflowDocs();
     changed(task, 'started', '任務 #' + task.id + '（' + team.name + '）開始：' + task.title + '\n交給 ' + owner.name + '（' + first.name + '）');
-    ctx.dispatch(owner, goal, { taskId: task.id, stageId: first.id, via });
+    ctx.dispatch(owner, goal, { taskId: task.id, stageId: first.id, via, taskStart: true }); // taskStart：簡報不再重複目標
     return task;
   }
   function need(id, statuses) {
@@ -677,7 +713,7 @@ exports.create = function create(ctx) {
   });
 
   return {
-    promptHeader, snapshotFor, onTurnDone, docName,
+    promptHeader, brief, snapshotFor, onTurnDone, docName,
     // 唯讀成員的檢查：工作資料夾與所有額外資料夾一輪前後有沒有檔案被改
     snapshotAll: (agent) => snapshot([{ dir: agent.cwd, prefix: '' }, ...(agent.extraDirs || []).map((d) => ({ dir: d.path, prefix: '[' + path.basename(d.path) + ']' }))]),
     diffSnapshots,
