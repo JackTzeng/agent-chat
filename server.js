@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.52.1';
+const VERSION = '3.53.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -1405,7 +1405,7 @@ function startRun(agent, userText, opts = {}) {
     // 🧩【安裝 Skill】→ 建立安裝申請（等使用者核准，不會自動安裝）
     if (replyText && !run.stopped && allowAction(agent, 'skill', opts)) guard('Skill 安裝申請', () => { for (const r of skills.fromReply(agent, replyText))
       emit({ kind: 'tool', text: r.error ? '🧩 Skill 安裝申請沒有送出：' + r.error : '🧩 已送出 Skill 安裝申請 #' + r.id + '（' + r.source + ' → ' + r.targetLabel + '），下載檢查後等使用者核准' }); });
-    if (replyText && !run.stopped && run.outcome === 'ok' && allowAction(agent, 'tool', opts)) guard('工具申請', () => { for (const r of tools.fromReply(agent, replyText, opts.via || 'web'))
+    if (replyText && !run.stopped && run.outcome === 'ok' && allowAction(agent, 'tool', opts)) guard('工具申請', () => { for (const r of tools.fromReply(agent, replyText, opts.via || 'web', opts.taskId && tasks.isMemberTask(opts.taskId) ? { taskId: opts.taskId } : null))
       emit({ kind: 'tool', text: r.ok ? '🧩 已申請工具「' + r.job.tool + '」#' + r.job.id + (r.job.status === 'wait' ? '，等管理者核准（網頁左下「🧩 工具工作」、Telegram /tool）' : '，已排隊') : '🧩 工具申請沒有送出（' + r.name + '）：' + r.error }); });
     if (replyText && !run.stopped && allowAction(agent, 'schedule', opts)) guard('排程建議', () => { for (const r of timers.collect(agent, replyText, opts.taskId || null))
       emit({ kind: 'tool', text: r.error ? '⏰ 排程建議沒有送出：' + r.error : '⏰ 已送出排程建議（' + timers.describe(r.proposal) + '），等你在「排程」核准' }); });
@@ -1636,6 +1636,7 @@ const harness = harnessLib.create({
 const tasks = taskLib.create({
   CONFIG, AGENTS, agentById, DATA_DIR, hooks, broadcast, dispatch, cancelTask, accessText, urgentHint, harness,
   teams: () => CONFIG.teams, teamById,
+  freeHeader: (a) => freeHeader(a), isBusy: (id) => runs.has(id), toolJobsFor: (taskId) => tools.openFor(taskId), // 獨立成員的任務（v3.53）
 });
 tasks.writeWorkflowDocs();
 
@@ -1864,7 +1865,11 @@ const skills = skillsLib.create({ DATA_DIR, state, saveState: () => saveState(),
 // 🧩 工具模組：成員申請、你核准、背景執行、跑完通知（定義屬於成員：data/members/<id>/tools）
 const tools = toolsLib.create({ state, saveState: () => saveState(), broadcast: (e) => broadcast(e), hooks, security, proctree,
   toolDirOf: (id) => path.join(memberDir(id), 'tools'), agentById, dispatch: (a, t, o) => dispatch(a, t, o), logExchange, appendAudit,
+  taskLive: (id) => tasks.isLive(id),
   redact: (t) => security.redact(t, secretList()), decodeOutput, safeEnv: () => security.safeEnvironment() });
+
+// 📋 任務在等的工具結束了：成功會由工具通知接著做；失敗／被拒絕／取消就交給使用者決定（tasks.onToolEnd）
+hooks.on('tool-job', ({ job, event }) => { if (event === 'end' && job && job.taskId) { try { tasks.onToolEnd(job); } catch (e) { console.error('[tasks] 工具結束處理失敗：' + e.message); } } });
 
 let probing = false;
 async function probeUsage() {
@@ -2499,8 +2504,8 @@ const server = http.createServer(async (req, res) => {
     // ---- 任務 ----
     if (p === '/api/tasks' && req.method === 'GET') return send(res, 200, { active: tasks.active() || null, actives: tasks.actives(), tasks: tasks.list() });
     if (p === '/api/tasks' && req.method === 'POST') {
-      const { goal, teamId, criteria } = await readBody(req);
-      try { const t = tasks.start(goal, 'web', teamId, { criteria }); return send(res, 200, { ok: true, id: t.id }); }
+      const { goal, teamId, criteria, memberId } = await readBody(req);
+      try { const t = tasks.start(goal, 'web', teamId, { criteria, memberId }); return send(res, 200, { ok: true, id: t.id }); }
       catch (e) { return send(res, 400, { error: e.message }); }
     }
     if ((m0 = p.match(/^\/api\/tasks\/(\d+)$/)) && req.method === 'GET') {
@@ -2869,6 +2874,14 @@ const server = http.createServer(async (req, res) => {
       const { text } = await readBody(req);
       if (!text || !String(text).trim()) return send(res, 400, { error: '訊息是空的' });
       const queued = mustWait(agent);
+      // 📋「#編號 內容」：這位成員進行中的任務（等回覆→回覆、進行中→加入指示）
+      const hm = agent.standalone && String(text).match(/^\s*#(\d+)\s+([\s\S]+)$/);
+      if (hm) {
+        try {
+          const r = tasks.memberMessage(agent.id, Number(hm[1]), hm[2].trim(), 'web');
+          if (r) return send(res, 200, { ok: true, task: r.task.id, taskAction: r.action, queued: false, cc: [] });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
       if (isTodoKeeper(agent) && todoBook.configured()) {
         // 待辦管家：先讀最新的待辦清單附在訊息裡（它看不到檔案，不附就只能瞎猜）；它寫的動作行，結束後由系統以「管理員（主管）」的身分寫進 Sheet
         let body;

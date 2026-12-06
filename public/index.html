@@ -240,6 +240,8 @@
   .hn-add { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
   .hn-add input { flex: 1; min-width: 180px; }
   .tlist button { text-align: left; display: flex; gap: 8px; align-items: center; }
+  .taskbar .tb-row.sel { outline: 2px solid var(--accent); border-radius: 8px; }
+  .taskbar [data-tpick] { cursor: pointer; }
   .taskcrit { max-width: 900px; margin: 0 auto 6px; display: none; }
   .taskcrit.show { display: block; }
   .taskcrit textarea { width: 100%; box-sizing: border-box; font-size: 13px; }
@@ -390,7 +392,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.52.1'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.53.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -609,9 +611,13 @@ function sendModes() {
     if (w) return [{ id: 'now', label: '⚡ 插話給 ' + w.name }, { id: 'task', label: '📋 開始新任務' }];
     return [{ id: 'task', label: '開始任務' }];
   }
-  const a = agentOf(current);
-  if (a && a.busy) return [{ id: 'now', label: '⚡ 立即插話' }, { id: 'later', label: '🕒 這輪做完再給' }];
-  return [{ id: 'send', label: '送出' }];
+  const a = agentOf(current), sel = selTask(), modes = [];
+  if (sel && (sel.status === 'waiting_user' || sel.status === 'error')) modes.push({ id: 'reply', label: '💬 回覆任務 #' + sel.id });
+  else if (sel) modes.push({ id: 'note', label: '📌 任務 #' + sel.id + ' 的指示' });
+  if (a && a.busy) modes.push({ id: 'now', label: '⚡ 立即插話' }, { id: 'later', label: '🕒 這輪做完再給' });
+  else modes.push({ id: 'send', label: '送出' });
+  if (a && a.standalone) modes.push({ id: 'task', label: '📋 交辦任務' });
+  return modes;
 }
 const MODE_HELP = {
   now: '會中斷它正在做的這一輪，帶著你的指示接著做；之前的對話與檔案都保留',
@@ -625,11 +631,11 @@ function renderModebar() {
   if (!modes.some((m) => m.id === sendMode)) sendMode = modes[0].id;
   $('modebar').innerHTML = modes.length > 1
     ? modes.map((m) => `<button type="button" data-mode="${m.id}" class="${m.id === sendMode ? 'on' : ''}">${esc(m.label)}</button>`).join('') +
-      `<span class="help">${esc(MODE_HELP[sendMode] || '')}</span>` : '';
+      `<span class="help">${esc(sendMode === 'task' && current !== ALL ? '交給這位成員一件任務（自己的對話）：做完它會寫【任務完成】，由你驗收；可以同時交辦好幾件，一次做一件' : MODE_HELP[sendMode] || '')}</span>` : '';
   $('modebar').querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => { sendMode = b.dataset.mode; renderModebar(); $('input').focus(); }));
   const btn = $('sendBtn');
   btn.textContent = MODE_BTN[sendMode] || '送出'; btn.className = 'primary'; btn.disabled = false;
-  $('taskCritBox').classList.toggle('show', current === ALL && sendMode === 'task'); // 開始任務時可以順便寫完成標準
+  $('taskCritBox').classList.toggle('show', sendMode === 'task'); // 開始任務時可以順便寫完成標準
   // 停止按鈕：單一成員畫面停止這位；全員畫面停止全部
   const stopVisible = current === ALL ? agents.some((a) => a.busy) : !!(agentOf(current) || {}).busy;
   $('stopBtn').style.display = stopVisible ? 'inline-block' : 'none';
@@ -669,9 +675,55 @@ function updateTop() {
   $('officeBtn').style.display = 'none';
   applyOfficeView();
   $('settingsBtn').textContent = '⚙️ 設定';
-  $('taskbar').classList.remove('show');
+  renderMemberTaskbar(a);
   renderModebar();
-  inp.placeholder = a.busy ? a.name + ' 正在工作，可以直接插話給它…' : '輸入訊息…（寫 @名字 可以請它找同事協助）';
+  const st = selTask();
+  inp.placeholder = sendMode === 'task' ? '要交給 ' + a.name + ' 的任務目標（例如：把 X 整理成一份報告）'
+    : sendMode === 'reply' && st ? '回覆任務 #' + st.id + '…' : sendMode === 'note' && st ? '給任務 #' + st.id + ' 的補充指示（不中斷，之後每一輪都會看到）…'
+      : a.busy ? a.name + ' 正在工作，可以直接插話給它…' : '輸入訊息…（寫 @名字 可以請它找同事協助' + (a.standalone ? '；「#編號 內容」回覆它的任務' : '') + '）';
+}
+
+// 📋 獨立成員的任務列：每件進行中的任務一列（狀態、卡在哪、完成標準），等驗收的顯示成果與核准／退回
+function renderMemberTaskbar(a) {
+  const el = $('taskbar');
+  const list = a && a.standalone ? memberTasks(a.id) : [];
+  if (MT_SEL && !list.some((t) => t.id === MT_SEL)) MT_SEL = null;
+  if (!list.length) { el.classList.remove('show'); el.innerHTML = ''; return; }
+  el.classList.add('show');
+  el.innerHTML = list.map((t) => {
+    const waiting = t.status === 'waiting_user' || t.status === 'error';
+    const why = t.blocked ? (t.blocked.text || t.blockedText) : '';
+    let card = '';
+    if (t.status === 'awaiting_approval' && t.pending) {
+      const ch = (t.pending.changes || []).map((c) => (c.kind === 'add' ? '新增 ' : c.kind === 'del' ? '刪除 ' : '修改 ') + c.path).join('\n');
+      card = `<div class="tb-card"><b>🔔 ${esc(a.name)} 說任務 #${t.id} 做完了，等你驗收</b>
+        ${(t.criteria || []).length ? '<div class="tb-hint">完成標準：' + t.criteria.map(esc).join('；') + '</div>' : ''}
+        <div data-tpend="${t.id}"></div>
+        ${ch ? `<div class="changes">變更的檔案：\n${esc(ch)}</div>` : ''}
+        <textarea data-tnote="${t.id}" rows="2" placeholder="驗收時的補充，或退回的修改意見（退回時必填）"></textarea>
+        <div class="tb-actions"><button class="primary" data-tapprove="${t.id}">✅ 驗收通過，任務完成</button><button data-treject="${t.id}">↩️ 退回給 ${esc(a.name)}</button></div></div>`;
+    }
+    return `<div class="tb-row${t.id === MT_SEL ? ' sel' : ''}"><span class="tb-title" data-tpick="${t.id}" title="點一下選這件任務（回覆、加指示）">📋 #${t.id}：${esc(t.title)}</span>
+      <span class="tb-badge ${t.status}">${STATUS_ICON[t.status] || ''} ${esc(t.blocked && t.blocked.kind === 'tool' && t.status === 'running' ? '等工具' : t.statusText)}</span>
+      <span class="tb-hint">${why ? esc(why) + '｜' : ''}完成標準：${(t.criteria || []).length ? t.criteria.length + ' 項' : '尚未定義'}｜${t.runCount || 0} 輪</span>
+      <span class="spacer"></span>${waiting ? `<button data-treply="${t.id}">💬 回覆</button>` : t.status === 'running' ? `<button data-tnotebtn="${t.id}">📌 指示</button>` : ''}<button class="danger" data-tstop="${t.id}" title="停止任務 #${t.id}">⏹</button></div>${card}`;
+  }).join('') + `<div class="tb-row"><span class="spacer"></span><button id="tbHistoryM">📜 任務紀錄</button></div>`;
+  for (const t of list) {
+    const pd = el.querySelector(`[data-tpend="${t.id}"]`); if (pd) pd.appendChild(renderMarkdown(t.pending.content || '', t.pending.from));
+    const nt = el.querySelector(`[data-tnote="${t.id}"]`); if (nt) { nt.value = TNOTE[t.id] || ''; nt.oninput = () => { TNOTE[t.id] = nt.value; }; }
+  }
+  const pick = (id, mode) => { MT_SEL = id; sendMode = mode; updateTop(); $('input').focus(); };
+  el.querySelectorAll('[data-tpick]').forEach((b) => (b.onclick = () => { const id = Number(b.dataset.tpick); if (MT_SEL === id) { MT_SEL = null; sendMode = null; updateTop(); } else pick(id, null); }));
+  el.querySelectorAll('[data-treply]').forEach((b) => (b.onclick = () => pick(Number(b.dataset.treply), 'reply')));
+  el.querySelectorAll('[data-tnotebtn]').forEach((b) => (b.onclick = () => pick(Number(b.dataset.tnotebtn), 'note')));
+  el.querySelectorAll('[data-tstop]').forEach((b) => (b.onclick = () => { if (confirm('停止任務 #' + b.dataset.tstop + '？')) taskAction(b.dataset.tstop, 'stop', {}); }));
+  el.querySelectorAll('[data-tapprove]').forEach((b) => (b.onclick = () => { const id = b.dataset.tapprove; taskAction(id, 'approve', { note: TNOTE[id] || '' }); delete TNOTE[id]; }));
+  el.querySelectorAll('[data-treject]').forEach((b) => (b.onclick = () => {
+    const id = b.dataset.treject, fb = (TNOTE[id] || '').trim();
+    if (!fb) { toast('請填寫退回的修改意見'); const nt = el.querySelector(`[data-tnote="${id}"]`); if (nt) nt.focus(); return; }
+    taskAction(id, 'reject', { feedback: fb }); delete TNOTE[id];
+  }));
+  $('tbHistoryM').onclick = openTaskHistory;
 }
 
 // ---- 訊息列 ----
@@ -788,7 +840,13 @@ async function send() {
   const t = selTask();
   const done = () => { $('input').value = ''; autoGrow(); clearAttach(); };
   try {
-    if (mode === 'task') {
+    if (mode === 'task' && current !== ALL) {
+      const a = agentOf(current); if (!a) return;
+      const criteria = $('taskCrit').value;
+      done(); const r = await api('/api/tasks', { method: 'POST', body: JSON.stringify({ goal: text, memberId: a.id, criteria }) }); $('taskCrit').value = '';
+      MT_SEL = r.id; sendMode = null;
+      toast('📋 任務 #' + r.id + ' 交給 ' + a.name + (a.busy ? '（它正在忙，輪到時開始）' : ''));
+    } else if (mode === 'task') {
       const criteria = $('taskCrit').value;
       done(); await api('/api/tasks', { method: 'POST', body: JSON.stringify({ goal: text, teamId: TEAM_SEL, criteria }) }); $('taskCrit').value = '';
       toast('✅ ' + ((curTeam() || {}).name || '') + ' 的任務開始');
@@ -806,6 +864,7 @@ async function send() {
       const a = agentOf(current); if (!a) return;
       done();
       const r = await api('/api/chat/' + a.id, { method: 'POST', body: JSON.stringify({ text }) });
+      if (r.task) { MT_SEL = r.task; toast(r.taskAction === 'reply' ? '✅ 已回覆任務 #' + r.task : r.taskAction === 'note' ? '📌 已加入任務 #' + r.task + ' 的指示' : '🔔 任務 #' + r.task + ' 在等你驗收，請在上方核准或退回'); return; }
       if (r.cc && r.cc.length) toast('📢 也同時交給 ' + r.cc.join('、'));
       else if (r.queued) toast('📢 已排隊，輪到時會自動開始');
     }
@@ -1577,18 +1636,23 @@ async function loadTasks() {
   const now = (TASKS.actives || []).map((t) => t.id);
   if (window.Office) for (const id of lastActiveTasks) if (!now.includes(id)) {
     const t = (TASKS.tasks || []).find((x) => x.id === id);
-    if (t && t.status === 'done') Office.taskEvent({}, t);
+    if (t && t.status === 'done' && t.teamId) Office.taskEvent({}, t);
   }
   lastActiveTasks = now;
   renderAgents();
-  if (current === ALL) updateTop();
+  if (current === ALL || (agentOf(current) || {}).standalone) updateTop(); // 獨立成員的畫面也有任務列
 }
 // 小組：TEAM_SEL 是「全員」頁目前看的小組（任務列、送出、工作流程都以它為準）
 let TEAMS = [], TEAM_SEL = null;
 const teamCwd = (id) => { const t = TEAMS.find((x) => x.id === id) || ((typeof CFG !== 'undefined' && CFG && CFG.teams) || []).find((x) => x.id === id); return (t && t.cwd) || ''; };
 const curTeam = () => TEAMS.find((t) => t.id === TEAM_SEL) || TEAMS[0] || null;
 const teamTask = (tid) => ((TASKS && TASKS.actives) || []).find((t) => t.teamId === tid) || null;
-const selTask = () => (curTeam() ? teamTask(curTeam().id) : (TASKS && TASKS.active)) || null;
+// 獨立成員的任務（v3.53）：一位成員可以有好幾件，成員畫面上點選其中一件（MT_SEL）再回覆或加指示
+let MT_SEL = null;
+const TNOTE = {}; // 驗收意見草稿（任務列重畫時保留）
+const memberTasks = (id) => ((TASKS && TASKS.actives) || []).filter((t) => t.memberId === id);
+const selTask = () => current !== ALL ? (memberTasks(current).find((t) => t.id === MT_SEL) || null)
+  : (curTeam() ? teamTask(curTeam().id) : (TASKS && TASKS.active)) || null;
 async function loadWorkflow() {
   try {
     const c = await api('/api/config'); TEAMS = c.teams || []; CFG_H = c.harness || null;
@@ -1824,7 +1888,7 @@ function runsHtml(runs, task) {
     if (body.length > 400) body = body.slice(0, 400) + '…';
     return `<div class="run${bad ? ' bad' : ''}"><div class="rh">${head}<span class="spacer"></span><small>${fmtTime(r.ts)}</small></div>${body ? '<div class="rs">' + esc(body) + '</div>' : ''}</div>`;
   };
-  const crit = task && (task.criteria || []).length ? '<ul class="crit-list">' + task.criteria.map((c) => '<li>' + esc(c) + '</li>').join('') + '</ul>' : '<p class="help">完成標準：尚未定義</p>';
+  const crit = task && (task.criteria || []).length ? '<ul class="crit-list">' + task.criteria.map((c) => '<li>' + esc(c) + '</li>').join('') + '</ul>' : '<p class="help">尚未定義</p>';
   const blocked = task && task.blocked && ['running', 'awaiting_approval', 'waiting_user', 'error'].includes(task.status) ? `<p class="help">目前卡在：${esc(task.blockedText || '')}${task.blocked.text ? '｜' + esc(task.blocked.text) : ''}</p>` : '';
   return `<h3>#${task ? task.id : ''} ${esc(task ? task.title : '')}${task && task.archived ? ' <small>（已封存）</small>' : ''}</h3><b>完成標準</b>${crit}${blocked}` +
     `<details ${runs.length <= 12 ? 'open' : ''}><summary><b>🧵 執行紀錄</b>（${runs.filter((r) => r.type === 'turn').length} 輪）</summary>` +
@@ -1834,7 +1898,7 @@ async function openTaskHistory() {
   try { TASKS = await api('/api/tasks'); } catch (e) { toast(e.message); return; }
   const list = TASKS.tasks || [];
   openModal(`<h2>📜 任務紀錄</h2><p class="lead">最近的任務。每件任務的完整紀錄也存在 data/tasks 資料夾，進行中的任務在工作資料夾的 TASK.md。</p>
-    <div class="tlist">${list.length ? list.map((t) => `<button data-t="${t.id}"><b>#${t.id}</b> ${esc(t.title)}<span class="spacer"></span><span class="tb-badge ${t.status}">${STATUS_ICON[t.status] || ''} ${esc(t.statusText)}</span><small>${fmtTime(t.createdAt)}</small></button>`).join('') : '<p class="help">還沒有任務</p>'}</div>
+    <div class="tlist">${list.length ? list.map((t) => `<button data-t="${t.id}"><b>#${t.id}</b> ${esc(t.title)}<small>${esc(t.memberId ? '👤 ' + t.ownerName : t.teamName || '')}</small><span class="spacer"></span><span class="tb-badge ${t.status}">${STATUS_ICON[t.status] || ''} ${esc(t.statusText)}</span><small>${fmtTime(t.createdAt)}</small></button>`).join('') : '<p class="help">還沒有任務</p>'}</div>
     <div id="tdetail"></div>
     <div class="modal-actions"><span class="spacer"></span><button id="th_close">關閉</button></div>`);
   $('modal').classList.add('wide');

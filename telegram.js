@@ -185,8 +185,18 @@ async function toStandalone(ctx, cl, agent, text, msg, botKey) {
   const who = senderName(agent, userId);
   // 使用者自己打的「【傳訊者：…】」不算數，只有系統加的那一個是真的
   if (who) body = '【傳訊者：' + who + '】' + body.replace(/【\s*傳訊者/g, '[傳訊者');
-  cl.typing(chatId);
   const inGroup = msg.chat && (msg.chat.type === 'group' || msg.chat.type === 'supergroup');
+  // 📋 私聊寫「#編號 內容」：這位成員進行中的任務（等回覆→回覆、進行中→加入指示）；群組不行
+  const hm = !inGroup && ctx.tasks && ctx.tasks.memberMessage && body.match(/^\s*#(\d+)\s+([\s\S]+)$/);
+  if (hm) {
+    try {
+      const r = ctx.tasks.memberMessage(agent.id, Number(hm[1]), hm[2].trim(), 'telegram');
+      if (r) return cl.say(chatId, r.action === 'reply' ? '✅ 已回覆任務 #' + r.task.id + '，' + agent.name + ' 接著做'
+        : r.action === 'note' ? '📌 已加入任務 #' + r.task.id + ' 的指示，' + agent.name + ' 之後每一輪都會看到'
+          : '🔔 任務 #' + r.task.id + ' 在等你驗收：/approve #' + r.task.id + ' 或 /reject #' + r.task.id + ' 意見（主 bot）');
+    } catch (e) { return cl.say(chatId, '⚠️ ' + e.message); }
+  }
+  cl.typing(chatId);
   const r = ctx.dispatch(agent, body, { via: 'telegram', tg: { bot: botKey, chatId }, tgUser: userId, ...(inGroup ? { scope: 'tg:' + chatId } : {}) }); // 群組各用自己的對話
   if (r === 'queued') await cl.say(chatId, '⏳ ' + agent.name + ' 還在處理上一則，這則已排隊');
 }
@@ -407,6 +417,8 @@ exports.start = function start(ctx) {
   }
 
   const teamOfTask = (t) => (ctx.config.teams || []).find((x) => x.id === t.teamId) || (ctx.config.teams || [])[0];
+  const isMemberTask = (t) => !!(t && t.owner && t.owner.type === 'member');
+  const ownerLabel = (t) => (isMemberTask(t) ? '👤' + (t.ownerName || '') : ((teamOfTask(t) || {}).name || ''));
   function taskStatusText() {
     const list = ctx.tasks.actives();
     if (!list.length) {
@@ -414,6 +426,12 @@ exports.start = function start(ctx) {
       return '目前沒有進行中的任務。' + (last ? '\n最近一件：#' + last.id + ' ' + last.title + '（' + last.statusText + '）' : '') + '\n用 /task 目標 開始新任務';
     }
     return list.map((t) => {
+      if (isMemberTask(t)) {
+        let msg = '📋 👤 ' + t.ownerName + '｜任務 #' + t.id + '：' + t.title + '\n狀態：' + t.statusText + (t.blocked ? '（' + (t.blocked.text || t.blockedText) + '）' : '') + '｜已跑 ' + (t.runCount || 0) + ' 輪';
+        if (t.status === 'awaiting_approval') msg += '\n等你驗收：/approve #' + t.id + ' 或 /reject #' + t.id + ' 意見';
+        if (t.status === 'waiting_user' || t.status === 'error') msg += '\n等你回覆：#' + t.id + ' 加上回覆內容';
+        return msg;
+      }
       const team = teamOfTask(t);
       const line = team.workflow.stages.map((s) => (s.id === t.stageId ? '▶' : t.done.includes(s.id) ? '✅' : '○') + s.name).join(' → ');
       let msg = '📋 ' + (team.icon || '') + team.name + '｜任務 #' + t.id + '：' + t.title + '\n狀態：' + t.statusText + '｜交接 ' + t.turns + ' 次\n' + line;
@@ -431,7 +449,7 @@ exports.start = function start(ctx) {
       return t ? { t, rest: m[2].trim() } : { err: '任務 #' + m[1] + ' 目前沒有' + what + '。' };
     }
     if (!list.length) return { err: '目前沒有' + what + '的任務。' };
-    if (list.length > 1) return { err: '有 ' + list.length + ' 件任務' + what + '，請加上 #編號：\n' + list.map((t) => '#' + t.id + ' ' + (teamOfTask(t).name) + '：' + t.title).join('\n') };
+    if (list.length > 1) return { err: '有 ' + list.length + ' 件任務' + what + '，請加上 #編號：\n' + list.map((t) => '#' + t.id + ' ' + ownerLabel(t) + '：' + t.title).join('\n') };
     return { t: list[0], rest: String(arg || '').trim() };
   }
 
@@ -441,9 +459,10 @@ exports.start = function start(ctx) {
     const chats = pushRecipients();
     const head = { started: '📋', awaiting_approval: '🔔 需要你核准', waiting_user: '⏳ 等你回覆', done: '🎉 任務完成',
       stopped: '⏹', error: '⚠️ 任務暫停', rejected: '↩️', budget: '⏸ 超出預算', checks_failed: '🧪 自動檢查沒通過' }[event] || '📋';
-    const team = teamOfTask(task);
-    let body = head + '（' + (team ? team.name + '・' : '') + '任務 #' + task.id + '）\n' + (message || '');
-    const many = ctx.tasks.actives().length > 1, tag = many ? ' #' + task.id : '';
+    if (event === 'waiting_tool') return; // 等工具：工具自己有通知
+    const team = teamOfTask(task), member = isMemberTask(task) && ctx.agentById(task.owner.id);
+    let body = head + '（' + (member ? '👤' + member.name + '・' : team ? team.name + '・' : '') + '任務 #' + task.id + '）\n' + (message || '');
+    const many = ctx.tasks.actives().length > 1 || !!member, tag = many ? ' #' + task.id : ''; // 成員的任務一律寫 #編號（打字不會被當成回覆）
     if (event === 'awaiting_approval') body += '\n\n👉 /approve' + tag + ' 核准，或 /reject' + tag + ' 意見 退回';
     if (event === 'waiting_user' || event === 'error' || event === 'budget') body += '\n\n👉 ' + (many ? '#' + task.id + ' 加上回覆內容' : '直接打字回覆') + '，或 /cancel' + tag + ' 停止任務';
     for (const id of chats) await say(id, body);
@@ -747,15 +766,21 @@ exports.start = function start(ctx) {
           return say(chatId, '🔄 重新啟動中，好了會通知你。');
         }
         case 'task': {
-          if (!arg.trim()) return say(chatId, '用法：/task 任務目標\n例如：/task 做一個讀 CSV 算平均值的 Python 小工具\n指定小組：/task 小組名 目標');
-          // 第一個詞是小組名稱 → 交給那個小組；否則交給目前對象所在的小組
+          if (!arg.trim()) return say(chatId, '用法：/task 任務目標\n例如：/task 做一個讀 CSV 算平均值的 Python 小工具\n指定小組：/task 小組名 目標\n交給獨立成員：/task 成員名 目標（完成標準可以在目標後面另起幾行「完成標準：…」）');
+          // 第一個詞是小組名稱 → 交給那個小組；是獨立成員的名字 → 交給那位成員；否則交給目前對象（獨立成員）或它所在的小組
           const teams = ctx.config.teams || [];
           const first = arg.trim().split(/\s+/)[0];
           let team = teams.find((x) => x.name === first || (x.icon || '') + x.name === first);
-          let goal = team ? arg.trim().slice(first.length).trim() : arg;
-          if (!team) team = teams.find((x) => x.id === targetOf(c).team) || teams[0];
-          if (!goal) return say(chatId, '請在小組名稱後面寫任務目標');
-          try { ctx.tasks.start(goal, 'telegram', team && team.id); } catch (e) { return say(chatId, '⚠️ ' + e.message); }
+          let member = !team && ctx.agents.find((a) => a.standalone && !a.blocked && (a.name === first || '@' + a.name === first));
+          let goal = team || member ? arg.trim().slice(first.length).trim() : arg;
+          if (!team && !member && targetOf(c).standalone) member = targetOf(c);
+          if (!team && !member) team = teams.find((x) => x.id === targetOf(c).team) || teams[0];
+          if (!goal) return say(chatId, '請在' + (member ? '成員' : '小組') + '名稱後面寫任務目標');
+          // 「完成標準：」之後的行＝完成標準
+          let criteria = '';
+          const cm = goal.match(/\n\s*完成標準\s*[:：]\s*([\s\S]*)$/);
+          if (cm) { criteria = cm[1]; goal = goal.slice(0, cm.index).trim(); }
+          try { ctx.tasks.start(goal, 'telegram', member ? null : team && team.id, { criteria, memberId: member ? member.id : null }); } catch (e) { return say(chatId, '⚠️ ' + e.message); }
           return;
         }
         case 'status': case 'tasks': return say(chatId, taskStatusText());
@@ -841,9 +866,9 @@ exports.start = function start(ctx) {
       body = hash[2].trim();
     }
     // 任務正在等使用者回覆 → 這則訊息就是回覆（同時有好幾件在等時，要寫 #編號）
-    const waiting = all.filter((x) => x.status === 'waiting_user' || x.status === 'error');
+    const waiting = all.filter((x) => (x.status === 'waiting_user' || x.status === 'error') && (hash || !isMemberTask(x))); // 成員的任務要寫 #編號
     if (!t && !at && waiting.length === 1) t = waiting[0];
-    else if (!t && !at && waiting.length > 1) return say(chatId, '有 ' + waiting.length + ' 件任務在等你回覆，請在開頭加 #編號：\n' + waiting.map((x) => '#' + x.id + ' ' + teamOfTask(x).name + '：' + x.title).join('\n'));
+    else if (!t && !at && waiting.length > 1) return say(chatId, '有 ' + waiting.length + ' 件任務在等你回覆，請在開頭加 #編號：\n' + waiting.map((x) => '#' + x.id + ' ' + ownerLabel(x) + '：' + x.title).join('\n'));
     if (t && (t.status === 'waiting_user' || t.status === 'error')) {
       try { ctx.tasks.reply(t.id, await prep(ctx.agentById(t.waitingFor) || targetOf(c), body), 'telegram'); return say(chatId, '✅ 已回覆任務 #' + t.id + '，任務繼續'); }
       catch (e) { return say(chatId, '⚠️ ' + e.message); }

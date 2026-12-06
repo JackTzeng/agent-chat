@@ -31,7 +31,9 @@ const SKIP_DOC = /^(TASK|WORKFLOW)-.+\.md$/; // 共用資料夾時各小組自�
 // 任務卡 v2（v3.52）：owner（小組或成員）、criteria（完成標準，選填）、blocked（卡在哪裡）；
 // 每一輪的執行紀錄另存 data/tasks/runs/<id>.jsonl（只增不改）；超過 100 件的舊任務搬到 data/tasks/archive.jsonl
 const KEEP_TASKS = 100;
-const BLOCK_TEXT = { user: '等使用者回覆', error: '執行出錯', budget: '超出預算', limit: '達到交接上限', restart: '伺服器重新啟動', approval: '等使用者核准' };
+const BLOCK_TEXT = { user: '等使用者回覆', error: '執行出錯', budget: '超出預算', limit: '達到交接上限', restart: '伺服器重新啟動', approval: '等使用者核准', tool: '等工具跑完' };
+const MAX_MEMBER_TASKS = 5; // 一位獨立成員同時進行的任務上限（一次只跑一件，其他排隊）
+const DONE_MARK = /【任務完成】/;
 function cleanCriteria(v) {
   const list = Array.isArray(v) ? v : String(v || '').split(/\r?\n/);
   return list.map((x) => String(x || '').replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim().slice(0, 300)).filter(Boolean).slice(0, 12);
@@ -254,7 +256,11 @@ exports.create = function create(ctx) {
   const stageIn = (t, id) => wf(t).stages.find((s) => s.id === id);
   const name = (id) => (ctx.agentById(id) || {}).name || '（未指定）';
   const get = (id) => store.tasks.find((t) => t.id === Number(id));
-  const activeOf = (teamId) => store.tasks.find((t) => ACTIVE.includes(t.status) && teamOf(t).id === teamId);
+  // 任務屬於小組（走工作流程）或一位獨立成員（v3.53：沒有階段，寫【任務完成】→ 使用者驗收）
+  const isMember = (t) => !!(t && t.owner && t.owner.type === 'member');
+  const memberOf = (t) => (isMember(t) ? ctx.agentById(t.owner.id) : null);
+  const activeOf = (teamId) => store.tasks.find((t) => ACTIVE.includes(t.status) && !isMember(t) && teamOf(t).id === teamId);
+  const memberActives = (agentId) => store.tasks.filter((t) => ACTIVE.includes(t.status) && isMember(t) && t.owner.id === agentId);
   const actives = () => store.tasks.filter((t) => ACTIVE.includes(t.status));
   const maxTurns = (t) => Number(teamOf(t).maxRelayHops) || Number(ctx.CONFIG.maxRelayHops) || 12;
   const teamMembers = (teamId) => ctx.AGENTS.filter((a) => !a.standalone && a.team === teamId);
@@ -267,11 +273,13 @@ exports.create = function create(ctx) {
     const tag = String(team.name || team.id).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20) || team.id;
     return base.replace(/\.md$/, '-' + tag + '.md');
   }
-  const taskDocName = (task) => docName(task.workspace, teamOf(task), 'TASK.md');
+  // 獨立成員可能同時有好幾件任務：各自寫在工作資料夾的 .agentchat/TASK-編號.md（.agentchat 不算進檔案變更）
+  const taskDocName = (task) => (isMember(task) ? '.agentchat/TASK-' + task.id + '.md' : docName(task.workspace, teamOf(task), 'TASK.md'));
 
   function changed(task, event, message) {
     task.updatedAt = Date.now();
-    if (!['waiting_user', 'error', 'awaiting_approval'].includes(task.status)) task.blocked = null;
+    // 結束了、或在跑（不是等工具）就沒有卡住；等工具時任務還是「進行中」，blocked 留著說明在等哪個工具
+    if (!ACTIVE.includes(task.status) || (task.status === 'running' && !(task.blocked && task.blocked.kind === 'tool'))) task.blocked = null;
     save(); writeTaskFile(task);
     ctx.broadcast({ agentId: '*', kind: 'task', taskId: task.id });
     if (event) ctx.hooks.emit('task', { task, event, message, statusText: STATUS_TEXT[task.status] });
@@ -279,8 +287,18 @@ exports.create = function create(ctx) {
   function log(task, entry) { task.log.push({ ts: Date.now(), ...entry }); }
 
   // ---------- 每一輪送給成員的說明（身分、流程、目前階段、交接方式）----------
+  function memberRules(task) {
+    return ['【任務模式：任務 #' + task.id + '】這段對話只用來做使用者交辦的這件任務；目標、完成標準與進度在每則訊息前面的「任務簡報」。',
+      '- 全部做完、完成標準都達到時：在回覆裡另起一行寫【任務完成】，接著寫給使用者的總結（做了什麼、成果檔案在哪、每項完成標準怎麼達到）。系統會請使用者驗收，退回時會附修改意見。',
+      '- 需要使用者決定或提供資料：直接提問，不要寫【任務完成】；系統會等使用者回覆。',
+      '- 這一輪先做到一段落：說明做到哪、下一步是什麼，不要寫【任務完成】；使用者回覆後會接著做。',
+      '- 申請了工具：系統會等工具跑完，再把結果交給你繼續這件任務，你不用等。',
+      '- 任務紀錄在工作資料夾的 ' + taskDocName(task) + '（系統維護，可以讀，不要修改）。'].join('\n');
+  }
   function promptHeader(agent, opts) {
-    const task = get(opts.taskId), w = wf(task), st = stageIn(task, opts.stageId), stage = (id) => stageIn(task, id), team = teamOf(task);
+    const task0 = get(opts.taskId);
+    if (isMember(task0)) return (ctx.freeHeader ? ctx.freeHeader(agent) + '\n\n' : '') + memberRules(task0);
+    const task = task0, w = wf(task), st = stageIn(task, opts.stageId), stage = (id) => stageIn(task, id), team = teamOf(task);
     const lines = [];
     lines.push('【你的身分】你是「' + agent.name + '」' + (agent.role ? '，職責：' + agent.role : ''));
     const persona = require('./todo').stripSourceSections(agent.persona); // 「## 資料表：…」段落只在附上資料時一起附
@@ -343,7 +361,8 @@ exports.create = function create(ctx) {
       L.push('使用者在任務進行中的補充指示（一定要遵守；和前面衝突時以越新的為準）：');
       for (const n of notes) L.push('- ' + fmt(n.ts) + '：' + short(n.text, 300));
     }
-    L.push('目前：' + (st ? '「' + st.name + '」階段（' + (st.owner === agent.id ? '你負責' : name(st.owner) + ' 負責') + '）' : '') + '｜已跑 ' + (task.runCount || 0) + ' 輪');
+    L.push('目前：' + (st ? '「' + st.name + '」階段（' + (st.owner === agent.id ? '你負責' : name(st.owner) + ' 負責') + '）｜' : isMember(task) ? '你負責整件任務｜' : '') + '已跑 ' + (task.runCount || 0) + ' 輪' +
+      (task.blocked && task.blocked.kind === 'tool' ? '｜' + task.blocked.text : ''));
     const hos = (task.log || []).filter((e) => e.type === 'handoff').slice(-3);
     if (hos.length) {
       L.push('前面階段的交接（最近 ' + hos.length + ' 次）：');
@@ -380,7 +399,7 @@ exports.create = function create(ctx) {
       const failed = run.outcome === 'error' || (!text && errors.length);
       const outcome = run.stopped ? 'stopped' : failed ? 'error' : 'ok';
       const ho0 = parseHandoff(text), asks = /[?？]\s*$/.test(text.trim());
-      const intent = outcome !== 'ok' ? null : st && !st.next.length && text && !asks ? 'final'
+      const intent = outcome !== 'ok' ? null : isMember(task) ? (DONE_MARK.test(text) ? 'final' : asks ? 'question' : 'reply') : st && !st.next.length && text && !asks ? 'final'
         : ho0 && st && !/使用者|^你$/.test(ho0.to) ? 'handoff' : asks ? 'question' : 'reply';
       const stt = run.stats || {};
       addRun(task, { type: 'turn', agent: agent.id, stage: opts.stageId || null, via: opts.via || (opts.system ? 'system' : opts.from ? 'handoff' : ''),
@@ -401,6 +420,7 @@ exports.create = function create(ctx) {
       log(task, { type: 'error', agent: agent.id, text: msg });
       return changed(task, 'error', msg + '\n回覆內容會交給 ' + agent.name + ' 重試，或停止任務。');
     }
+    if (isMember(task)) return memberTurnDone(task, agent, text);
     if (ctx.harness && text) ctx.harness.collect(agent, text, task.id);
     const ho = parseHandoff(text);
     if (st && !st.next.length && text && !/[?？]\s*$/.test(text.trim())) { // 最後階段：寫完總結就完成（結尾是問句則視為在問使用者）
@@ -458,6 +478,49 @@ exports.create = function create(ctx) {
     });
   }
 
+  // 獨立成員的任務：寫了【任務完成】→ 等使用者驗收；有工具在跑 → 等工具；其他 → 等使用者回覆
+  const openToolsText = (jobs) => jobs.map((j) => '「' + j.tool + '」#' + j.id + '（' + ({ wait: '等核准', queued: '排隊中', running: '執行中' }[j.status] || j.status) + '）').join('、');
+  function memberTurnDone(task, agent, text) {
+    if (DONE_MARK.test(text)) {
+      const content = text.replace(/^[ \t>*]*【任務完成】[ \t]*/m, '').trim() || text;
+      task.status = 'awaiting_approval'; block(task, 'approval', agent.name + ' 說做完了，等你驗收');
+      task.pending = { from: agent.id, fromStage: null, final: true, member: true, content, changes: task.stageChanges || [], ts: Date.now() };
+      log(task, { type: 'awaiting', from: agent.id, final: true });
+      return changed(task, 'awaiting_approval', agent.name + ' 說任務 #' + task.id + ' 做完了，等你驗收。\n\n' + short(content, 1200));
+    }
+    const minutes = Number(hcfg().maxTaskMinutes) || 0;
+    if (minutes > 0 && Date.now() - task.createdAt - (task.pausedMs || 0) > minutes * 60000 * (1 + (task.extraBudget || 0))) {
+      return overBudget(task, agent, '任務已經進行超過 ' + minutes + ' 分鐘的時間預算');
+    }
+    const jobs = ctx.toolJobsFor ? ctx.toolJobsFor(task.id) : [];
+    if (jobs.length && !/[?？]\s*$/.test(text.trim())) {
+      task.status = 'running'; task.waitingFor = null; block(task, 'tool', '等工具 ' + openToolsText(jobs));
+      log(task, { type: 'wait_tool', agent: agent.id, text: openToolsText(jobs) });
+      return changed(task, 'waiting_tool', agent.name + '：' + short(text, 400) + '\n\n🧩 等工具 ' + openToolsText(jobs) + ' 跑完會自動接著做');
+    }
+    task.status = 'waiting_user'; task.waitingFor = agent.id; block(task, 'user', agent.name + '：' + short(text, 200));
+    log(task, { type: 'wait', agent: agent.id, text: short(text, 300) });
+    return changed(task, 'waiting_user', agent.name + '：' + short(text, 600));
+  }
+  // 工具工作結束（hook tool-job 'end'）：任務在等它 → 成功且會通知成員就等那一輪；失敗／被拒絕／取消 → 交給使用者決定
+  function onToolEnd(job) {
+    const task = get(job.taskId);
+    if (!task || !ACTIVE.includes(task.status) || !task.blocked || task.blocked.kind !== 'tool') return;
+    const rest = (ctx.toolJobsFor ? ctx.toolJobsFor(task.id) : []).filter((j) => j.id !== job.id);
+    addRun(task, { type: 'tool', job: job.id, tool: job.tool, status: job.status, error: job.error ? short(job.error, 300) : undefined });
+    if (job.status === 'done' && job.notify) {
+      if (rest.length) block(task, 'tool', '等工具 ' + openToolsText(rest));
+      else task.blocked = null;
+      return changed(task);
+    }
+    if (rest.length && job.status === 'done') { block(task, 'tool', '等工具 ' + openToolsText(rest)); return changed(task); }
+    const label = { done: '完成', failed: '失敗', rejected: '被拒絕', cancelled: '被取消', interrupted: '中斷' }[job.status] || job.status;
+    task.status = 'waiting_user'; task.waitingFor = task.owner.id;
+    block(task, 'tool', '工具「' + job.tool + '」#' + job.id + ' ' + label + (job.error ? '：' + job.error : ''));
+    log(task, { type: 'wait', agent: task.owner.id, text: task.blocked.text });
+    changed(task, 'waiting_user', '🧩 任務 #' + task.id + ' 的' + task.blocked.text + '。\n回覆會交給 ' + name(task.owner.id) + ' 決定怎麼繼續，或停止任務。');
+  }
+
   const hcfg = () => (ctx.harness ? ctx.harness.cfg() : { maxReworks: 3, maxTaskMinutes: 0 });
   // 超出預算：暫停，交給使用者決定（Agentic Loop 的「轉交人類」）
   function overBudget(task, agent, why) {
@@ -508,7 +571,7 @@ exports.create = function create(ctx) {
       task.pending = null;
       return overBudget(task, from, '「' + to.name + '」已經重做 ' + (visits - 1) + ' 次（上限 ' + max + ' 次），可能卡在同一個問題');
     }
-    task.stageId = to.id; task.status = 'running'; task.pending = null; task.waitingFor = null; task.stageChanges = [];
+    task.stageId = to.id; task.status = 'running'; task.pending = null; task.waitingFor = null; task.stageChanges = []; task.blocked = null;
     if (task.checkFails) delete task.checkFails[pend.fromStage];
     log(task, { type: 'handoff', from: pend.from, fromStage: pend.fromStage, to: to.owner, toStage: to.id, text: pend.content, changes: pend.changes, checks: pend.checks || '' });
     changed(task, 'handoff', (from ? from.name : '') + ' → ' + owner.name + '（' + to.name + '）' + (visits > 1 ? '｜第 ' + visits + ' 次' : ''));
@@ -547,6 +610,7 @@ exports.create = function create(ctx) {
   function start(goal, via, teamId, extra) {
     goal = String(goal || '').trim();
     const criteria = cleanCriteria((extra || {}).criteria);
+    if (extra && extra.memberId) return startMember(goal, via, extra.memberId, criteria);
     if (!goal) throw new Error('請輸入任務目標');
     const team = (teamId && ctx.teamById(teamId)) || teams()[0];
     if (teamId && team.id !== teamId) throw new Error('找不到這個小組');
@@ -568,6 +632,31 @@ exports.create = function create(ctx) {
     ctx.dispatch(owner, goal, { taskId: task.id, stageId: first.id, via, taskStart: true }); // taskStart：簡報不再重複目標
     return task;
   }
+  function startMember(goal, via, memberId, criteria) {
+    const m = ctx.agentById(memberId);
+    if (!m) throw new Error('找不到這位成員');
+    if (!m.standalone) throw new Error('「' + m.name + '」是小組成員：小組的任務請在「全員」頁交給小組，照工作流程進行');
+    const open = memberActives(m.id);
+    if (open.length >= MAX_MEMBER_TASKS) throw new Error('「' + m.name + '」已經有 ' + open.length + ' 件進行中的任務（上限 ' + MAX_MEMBER_TASKS + ' 件），請先完成或停止一些');
+    const task = {
+      id: ++store.seq, title: short(goal.split('\n')[0], 40), goal, status: 'running', stageId: null, teamId: null,
+      owner: { type: 'member', id: m.id }, criteria, blocked: null, runCount: 0,
+      workspace: m.cwd, createdAt: Date.now(), turns: 0, log: [{ ts: Date.now(), type: 'start', via }], visits: {},
+    };
+    store.tasks.push(task);
+    const busy = ctx.isBusy && ctx.isBusy(m.id);
+    changed(task, 'started', '任務 #' + task.id + ' 交給 ' + m.name + '：' + task.title + (busy ? '\n' + m.name + ' 正在忙，輪到時開始' : ''));
+    ctx.dispatch(m, goal, { taskId: task.id, via, taskStart: true });
+    return task;
+  }
+  // 成員對話裡寫「#編號 內容」：等回覆就回覆；進行中就加入任務指示；等驗收要先核准或退回
+  function memberMessage(agentId, id, text, via) {
+    const t = get(id);
+    if (!t || !ACTIVE.includes(t.status) || !isMember(t) || t.owner.id !== agentId) return null; // 不是這位成員進行中的任務：當一般訊息
+    if (t.status === 'waiting_user' || t.status === 'error') { reply(t.id, text, via); return { task: t, action: 'reply' }; }
+    if (t.status === 'awaiting_approval') return { task: t, action: 'awaiting' };
+    addNote(t.id, text, via); return { task: t, action: 'note' };
+  }
   function need(id, statuses) {
     const t = get(id);
     if (!t) throw new Error('找不到任務 #' + id);
@@ -577,7 +666,7 @@ exports.create = function create(ctx) {
   function finishTask(task, agent, text) {
     task.status = 'done'; task.summary = text; task.pending = null; task.waitingFor = null;
     log(task, { type: 'done', agent: agent.id });
-    if (ctx.harness) { try { ctx.harness.addMemory('result', '任務 #' + task.id + '「' + task.title + '」完成：' + short(text, 400), agent.id, task.id, teamOf(task).id); } catch {} }
+    if (ctx.harness && !isMember(task)) { try { ctx.harness.addMemory('result', '任務 #' + task.id + '「' + task.title + '」完成：' + short(text, 400), agent.id, task.id, teamOf(task).id); } catch {} }
     changed(task, 'done', text);
   }
   function approve(id, note) {
@@ -592,21 +681,22 @@ exports.create = function create(ctx) {
     const t = need(id, ['awaiting_approval']);
     feedback = String(feedback || '').trim() || '請修改後重新交接。';
     const p = t.pending, back = ctx.agentById(p.from);
-    t.status = 'running'; t.pending = null; t.stageId = p.fromStage;
+    t.status = 'running'; t.pending = null; t.stageId = p.fromStage; t.blocked = null;
     log(t, { type: 'rejected', text: feedback });
     addRun(t, { type: 'decision', decision: 'rejected', stage: p.fromStage, text: short(feedback, 600) });
     // 使用者的退回意見是「失敗經驗」：放進守則建議，由使用者決定要不要變成永久守則
-    if (ctx.harness && feedback !== '請修改後重新交接。') ctx.harness.propose(feedback, null, t.id, '使用者退回 ' + back.name + ' 的交接', back.id); // 預設只給被退回的成員
+    if (ctx.harness && feedback !== '請修改後重新交接。') ctx.harness.propose(feedback, null, t.id, '使用者退回 ' + back.name + ' 的' + (p.member ? '成果' : '交接'), back.id); // 預設只給被退回的成員
     changed(t, 'rejected', '已退回給 ' + back.name);
-    ctx.dispatch(back, '【使用者退回你的交接】\n' + feedback + '\n\n請依照意見修改，完成後重新寫交接區塊。', { taskId: t.id, stageId: p.fromStage });
+    if (p.member) ctx.dispatch(back, '【使用者驗收沒通過，任務還沒完成】\n' + feedback + '\n\n請依照意見修改，全部做到後再寫【任務完成】和總結。', { taskId: t.id, system: true });
+    else ctx.dispatch(back, '【使用者退回你的交接】\n' + feedback + '\n\n請依照意見修改，完成後重新寫交接區塊。', { taskId: t.id, stageId: p.fromStage });
     return t;
   }
   function reply(id, text, via) {
     const t = need(id, ['waiting_user', 'error']);
-    const who = ctx.agentById(t.waitingFor) || ctx.agentById((stageIn(t, t.stageId) || {}).owner);
+    const who = ctx.agentById(t.waitingFor) || ctx.agentById((stageIn(t, t.stageId) || {}).owner) || memberOf(t);
     if (!who) throw new Error('找不到要回覆的成員');
     if (t.budgetHold) { t.budgetHold = false; t.extraBudget = (t.extraBudget || 0) + 1; }
-    t.status = 'running'; t.waitingFor = null; t.note = null;
+    t.status = 'running'; t.waitingFor = null; t.note = null; t.blocked = null;
     log(t, { type: 'reply', to: who.id, text: short(text, 300) });
     addRun(t, { type: 'reply', to: who.id, stage: t.stageId, via: via || '', text: short(text, 600) });
     changed(t);
@@ -626,19 +716,19 @@ exports.create = function create(ctx) {
 
   // ---------- 文件：TASK.md（任務狀態）與 WORKFLOW.md（流程定義）----------
   function taskMarkdown(t) {
-    const w = wf(t), stage = (id) => stageIn(t, id), cur = stage(t.stageId);
+    const w = isMember(t) ? { name: '', stages: [] } : wf(t), stage = (id) => stageIn(t, id), cur = stage(t.stageId);
     const doneStages = new Set(t.log.filter((e) => e.type === 'handoff').map((e) => e.fromStage));
     const L = ['# 任務 #' + t.id + '：' + t.title, '',
       '- 狀態：' + STATUS_TEXT[t.status] + (cur && ACTIVE.includes(t.status) ? '｜目前階段：' + cur.name + '（' + name(cur.owner) + '）' : ''),
-      '- 小組：' + teamOf(t).name + '｜建立：' + fmt(t.createdAt) + '｜交接次數：' + (t.turns || 0), '', '## 目標', '', t.goal, '', '## 完成標準', '',
+      (isMember(t) ? '- 負責：' + name(t.owner.id) : '- 小組：' + teamOf(t).name) + '｜建立：' + fmt(t.createdAt) + (isMember(t) ? '｜已跑 ' + (t.runCount || 0) + ' 輪' : '｜交接次數：' + (t.turns || 0)), '', '## 目標', '', t.goal, '', '## 完成標準', '',
       ...((t.criteria || []).length ? t.criteria.map((c) => '- ' + c) : ['（尚未定義）']),
       ...(t.blocked && ACTIVE.includes(t.status) ? ['', '> 目前卡在：' + (BLOCK_TEXT[t.blocked.kind] || t.blocked.kind) + (t.blocked.text ? '｜' + t.blocked.text : '')] : []),
-      '', '## 流程進度（' + w.name + '）', ''];
+      ...(isMember(t) ? [] : ['', '## 流程進度（' + w.name + '）', ''])];
     for (const s of w.stages) {
       const mark = t.status === 'done' ? '✅' : s.id === t.stageId ? '▶' : doneStages.has(s.id) ? '✅' : '○';
       L.push('- ' + mark + ' ' + s.name + '（' + name(s.owner) + '）');
     }
-    L.push('', '## 交接紀錄', '');
+    L.push('', isMember(t) ? '## 紀錄' : '## 交接紀錄', '');
     for (const e of t.log) {
       if (e.type === 'handoff') {
         L.push('### ' + fmt(e.ts) + '　' + ((stage(e.fromStage) || {}).name || '') + ' → ' + ((stage(e.toStage) || {}).name || '') +
@@ -649,6 +739,8 @@ exports.create = function create(ctx) {
       else if (e.type === 'reply') L.push('- ' + fmt(e.ts) + ' 💬 使用者回覆 ' + name(e.to) + '：' + e.text);
       else if (e.type === 'interject') L.push('- ' + fmt(e.ts) + ' ⚡ 使用者插話給 ' + name(e.to) + '：' + e.text);
       else if (e.type === 'note') L.push('- ' + fmt(e.ts) + ' 📌 使用者加入任務指示：' + e.text);
+      else if (e.type === 'awaiting' && e.final && isMember(t)) L.push('- ' + fmt(e.ts) + ' 🔔 ' + name(e.from) + ' 說做完了，等使用者驗收');
+      else if (e.type === 'wait_tool') L.push('- ' + fmt(e.ts) + ' 🧩 等工具：' + e.text);
       else if (e.type === 'wait') L.push('- ' + fmt(e.ts) + ' ⏳ ' + name(e.agent) + ' 在等使用者：' + e.text);
       else if (e.type === 'error') L.push('- ' + fmt(e.ts) + ' ⚠️ ' + e.text);
       else if (e.type === 'checks') L.push('- ' + fmt(e.ts) + ' 🧪 自動檢查' + (e.ok ? '通過' : '沒通過') + '（' + name(e.agent) + '）：' + String(e.text || '').replace(/\n/g, '；'));
@@ -660,7 +752,7 @@ exports.create = function create(ctx) {
     return L.join('\n') + '\n';
   }
   function writeTaskFile(t) {
-    try { fs.writeFileSync(path.join(t.workspace, taskDocName(t)), taskMarkdown(t)); } catch {}
+    try { const f = path.join(t.workspace, taskDocName(t)); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, taskMarkdown(t)); } catch {}
     try { fs.mkdirSync(path.join(ctx.DATA_DIR, 'tasks'), { recursive: true }); fs.writeFileSync(path.join(ctx.DATA_DIR, 'tasks', 'task-' + t.id + '.md'), taskMarkdown(t)); } catch {}
   }
   function workflowMarkdown(team) {
@@ -703,17 +795,20 @@ exports.create = function create(ctx) {
 
   const summary = (t) => t && ({
     id: t.id, title: t.title, goal: t.goal, status: t.status, statusText: STATUS_TEXT[t.status], stageId: t.stageId,
-    teamId: teamOf(t).id, teamName: teamOf(t).name,
+    teamId: isMember(t) ? null : teamOf(t).id, teamName: isMember(t) ? '' : teamOf(t).name, memberId: isMember(t) ? t.owner.id : null,
     waitingFor: t.waitingFor || null, pending: t.pending || null, turns: t.turns || 0, note: t.note || null,
     createdAt: t.createdAt, updatedAt: t.updatedAt, notes: t.notes || [], checking: t.checking || null,
     visits: t.visits || {}, checkFails: t.checkFails || {}, extraBudget: t.extraBudget || 0,
-    owner: t.owner || { type: 'team', id: teamOf(t).id }, ownerName: (t.owner && t.owner.type === 'member') ? name(t.owner.id) : teamOf(t).name,
+    owner: t.owner || { type: 'team', id: teamOf(t).id }, ownerName: isMember(t) ? name(t.owner.id) : teamOf(t).name,
     criteria: t.criteria || [], blocked: t.blocked || null, blockedText: t.blocked ? BLOCK_TEXT[t.blocked.kind] || t.blocked.kind : '', runCount: t.runCount || 0,
     done: [...new Set(t.log.filter((e) => e.type === 'handoff').map((e) => e.fromStage))],
   });
 
   return {
-    promptHeader, brief, snapshotFor, onTurnDone, docName,
+    promptHeader, brief, snapshotFor, onToolEnd, memberMessage,
+    isMemberTask: (id) => isMember(get(id)),
+    isLive: (id) => { const t = get(id); return !!t && ACTIVE.includes(t.status); },
+    memberActives: (agentId) => memberActives(agentId).map(summary), onTurnDone, docName,
     // 唯讀成員的檢查：工作資料夾與所有額外資料夾一輪前後有沒有檔案被改
     snapshotAll: (agent) => snapshot([{ dir: agent.cwd, prefix: '' }, ...(agent.extraDirs || []).map((d) => ({ dir: d.path, prefix: '[' + path.basename(d.path) + ']' }))]),
     diffSnapshots,

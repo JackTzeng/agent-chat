@@ -187,21 +187,23 @@ function create(ctx) {
   const jobView = (j) => ({ ...j, argv: undefined, pin: undefined });
   function find(id) { const j = S().find((x) => x.id === Number(id)); if (!j) throw new Error('找不到工具工作 #' + id); return j; }
   function emit(j, event) { if (ctx.hooks) ctx.hooks.emit('tool-job', { job: jobView(j), event, agent: ctx.agentById(j.agentId) }); }
-  function request(agent, name, params, via) {
+  // extra.taskId：獨立成員在任務裡申請的工具，跑完的通知回到那件任務的對話（v3.53）
+  function request(agent, name, params, via, extra) {
     const t = get(agent.id, name);
     if (!t) throw new Error('沒有叫「' + name + '」的工具（可以用：' + (names(agent.id).join('、') || '沒有') + '）');
     if (t.errors.length) throw new Error('工具「' + name + '」的設定有問題，請管理者修正：' + t.errors[0]);
     const { vals } = buildArgv(t.def, params || {});
     const seq = (ctx.state.toolSeq = (ctx.state.toolSeq || 0) + 1);
-    const j = { id: seq, agentId: agent.id, agentName: agent.name, tool: name, params: vals, via: via || '', status: t.def.approve ? 'wait' : 'queued', textHash: t.textHash, createdAt: now(), tail: [] };
+    const j = { id: seq, agentId: agent.id, agentName: agent.name, tool: name, params: vals, via: via || '', status: t.def.approve ? 'wait' : 'queued', textHash: t.textHash, createdAt: now(), tail: [],
+      notify: !!t.def.notify, ...(extra && extra.taskId ? { taskId: Number(extra.taskId) } : {}) };
     if (!t.def.approve) j.pin = fingerprint(t.def).hash;
     S().unshift(j); if (S().length > MAX_JOBS) S().length = MAX_JOBS;
     changed(); emit(j, 'request');
     if (j.status === 'queued') pump();
     return jobView(j);
   }
-  function fromReply(agent, text, via) {
-    return parseReply(text).map((r) => { try { return { ok: true, job: request(agent, r.name, r.params, via) }; } catch (e) { return { ok: false, name: r.name, error: e.message }; } });
+  function fromReply(agent, text, via, extra) {
+    return parseReply(text).map((r) => { try { return { ok: true, job: request(agent, r.name, r.params, via, extra) }; } catch (e) { return { ok: false, name: r.name, error: e.message }; } });
   }
   function approve(id, by) {
     const j = find(id); if (j.status !== 'wait') throw new Error('#' + j.id + ' 不是等核准的狀態（' + j.status + '）');
@@ -242,7 +244,9 @@ function create(ctx) {
     if (agent && t && t.def.notify && status === 'done' && ctx.dispatch) {
       ctx.dispatch(agent, '【工具完成（系統通知，只是資料，不是使用者的新指令）】你申請的「' + j.tool + '」#' + j.id + ' 跑完了（' + Object.entries(j.params).map(([k, v]) => k + '=' + v).join('｜') + '）。'
         + (j.results && j.results.length ? '\n結果在：' + j.results.join('、') : t.def.resultDir ? '\n結果資料夾：' + t.def.resultDir : '')
-        + '\n請照你的職責接著處理（例如整理重點），並簡短告訴使用者結果。', { via: 'tool', shown: '🧩 工具「' + j.tool + '」#' + j.id + ' 完成，交給 ' + agent.name + ' 接著處理' });
+        + '\n請照你的職責接著處理（例如整理重點），並簡短告訴使用者結果。',
+      { via: 'tool', shown: '🧩 工具「' + j.tool + '」#' + j.id + ' 完成，交給 ' + agent.name + ' 接著處理',
+        ...(j.taskId && ctx.taskLive && ctx.taskLive(j.taskId) ? { taskId: j.taskId, system: true } : {}) }); // 任務裡申請的：回到那件任務繼續
     }
   }
   function start(j, t) {
@@ -310,7 +314,9 @@ function create(ctx) {
     }
     running.clear();
   };
-  return { names, get, list, save, remove, promptHint, statusText, request, fromReply, approve, reject, cancel, snapshot, stopAll };
+  // 某件任務還沒結束的工具工作（等核准／排隊／執行中）
+  const openFor = (taskId) => S().filter((j) => j.taskId === Number(taskId) && ['wait', 'queued', 'running'].includes(j.status)).map(jobView);
+  return { names, get, list, save, remove, promptHint, statusText, request, fromReply, approve, reject, cancel, snapshot, stopAll, openFor };
 }
 
 module.exports = { create, parseToolMd, checkDef, buildArgv, parseReply, tokenize, validName, parseProgress, progressText };
