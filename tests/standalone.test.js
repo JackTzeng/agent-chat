@@ -19,6 +19,17 @@ let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
   const o = (x) => console.log(JSON.stringify(x));
   o({ type: 'system', subtype: 'init', session_id: 's' + Date.now() + Math.floor(Math.random() * 1e6) });
   const msg = inp.slice(inp.lastIndexOf('【使用者訊息】'));
+  const tool = (id) => { o({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'roll 1d20' } }] } }); o({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: '16' }] } }); };
+  const say = (t) => o({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } });
+  if (msg.includes('重寫測試') || msg.includes('分段測試')) {
+    say('PART1 擲骰前的敘事'); tool('r1'); say('PART2 擲骰後的敘事');
+    if (msg.includes('重寫測試')) {
+      o({ type: 'user', message: { content: [{ type: 'text', text: 'Stop hook feedback:\\n敘事寫到擲骰結果，請補上 INFO' }] } });
+      say('FINAL1 重寫的開頭'); tool('r2'); say('FINAL2 重寫的結尾');
+    }
+    o({ type: 'result', subtype: 'success', result: 'only-last-block', total_cost_usd: 0, duration_ms: 5, usage: { input_tokens: 10, output_tokens: 5 } });
+    return;
+  }
   let text;
   if (!inp.includes('記帳員')) text = 'PM 收到';
   else if (msg.includes('撤銷')) text = '已撤銷上一筆';
@@ -88,6 +99,9 @@ test('standalone ledger member: no tasks, telegram routing, photos, continuity, 
   fs.writeFileSync(path.join(dir, 'workspace', 'ledger', 'agent', '記帳員.md'), '你是家庭記帳員，只用 ledger.cmd 記帳。PERSONA-MARK');
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'claude'), MOCK_CLAUDE, { mode: 0o755 });
+  // Windows 不認 shebang：多一個 .cmd 包裝，CLAUDE_BIN 指向它
+  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@node "%~dp0claude" %*\r\n');
+  const claudeBin = path.join(bin, process.platform === 'win32' ? 'claude.cmd' : 'claude');
   const log = path.join(dir, 'runs.log'); fs.writeFileSync(log, '');
   const tg = fakeTelegram(); const tgPort = await freePort();
   await new Promise((r) => tg.srv.listen(tgPort, '127.0.0.1', r));
@@ -96,7 +110,7 @@ test('standalone ledger member: no tasks, telegram routing, photos, continuity, 
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'standalone-test-password', TELEGRAM_BOT_TOKEN: MAIN,
-      TELEGRAM_API: 'http://127.0.0.1:' + tgPort, CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'claude'),
+      TELEGRAM_API: 'http://127.0.0.1:' + tgPort, CLAUDE_BIN: claudeBin, CODEX_BIN: claudeBin,
       MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', ANTHROPIC_API_KEY: 'sk-should-not-pass' },
   });
   let stderr = '', stdout = ''; proc.stderr.on('data', (s) => { stderr += s; }); proc.stdout.on('data', (s) => { stdout += s; });
@@ -163,12 +177,24 @@ test('standalone ledger member: no tasks, telegram routing, photos, continuity, 
   await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /已撤銷/.test(s.text)), 'U2 reply');
   assert.ok(runs()[1].argv.includes('--resume'));
 
+  // 專案的 Stop hook 擋下重寫：Telegram 只推最後一次擋下之後的段落（工具前後的兩段都要在），草稿不推；網頁紀錄保留完整過程
+  tg.push(LEDGER, 111, { text: '重寫測試' });
+  const redo = await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /FINAL2/.test(s.text)), 'redo reply');
+  assert.match(redo.text, /FINAL1 重寫的開頭[\s\S]*FINAL2 重寫的結尾/);
+  assert.doesNotMatch(redo.text, /PART1|PART2|Stop hook|only-last-block/);
+  const hist = JSON.stringify(await api('/api/history/' + id));
+  assert.match(hist, /PART1[\s\S]*回合檢查擋下，重寫：敘事寫到擲骰結果[\s\S]*FINAL2/);
+  // 沒被擋：整輪照舊推（不能只用 result 的最後一段，擲骰前的敘事會不見）
+  tg.push(LEDGER, 111, { text: '分段測試' });
+  const multi = await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /PART2/.test(s.text) && !/FINAL/.test(s.text)), 'multi-part reply');
+  assert.match(multi.text, /PART1 擲骰前的敘事[\s\S]*PART2 擲骰後的敘事/);
+
   // U3 / A3：照片 → 存到 workspace/attachments/，路徑交給記帳員
   tg.push(LEDGER, 111, { photo: [{ file_id: 'small', file_size: 3 }, { file_id: 'big', file_size: 8 }], caption: '這張收據' });
   await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /解析結果/.test(s.text)), 'U3 reply');
   const att = fs.readdirSync(path.join(dir, 'workspace', 'attachments'));
   assert.equal(att.length, 1); assert.match(att[0], /^tg-\d{8}-\d{6}\.jpg$/);
-  assert.match(runs()[2].prompt, new RegExp('這張收據[\\s\\S]*attachments/' + att[0]));
+  assert.match(runs()[4].prompt, new RegExp('這張收據[\\s\\S]*attachments/' + att[0]));
 
   // U6 / A8：已配對但不在名單的帳號（333）、未配對的帳號（222）→ 不處理
   const before = runs().length, sentBefore = tg.sent.length;

@@ -155,7 +155,13 @@ function mediaFilesOf(agent, text) {
   return out;
 }
 // 一輪的結果傳回 Telegram：沒有文字也一定要有回應（錯誤或「沒有回覆」）
+// 只推最終回覆：這一輪被專案的 Stop hook 擋下重寫過（segment.redo），之前的段落是草稿，只留最後一次擋下之後的
+function finalSegments(segments) {
+  const i = segments.map((s) => !!s.redo).lastIndexOf(true);
+  return i < 0 ? segments : segments.slice(i + 1);
+}
 async function sendReply(cl, chatId, agent, segments, withLabel) {
+  segments = finalSegments(segments);
   const texts = segments.filter((s) => s.type === 'text').map((s) => s.text);
   const errors = segments.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
   let body = [...texts, ...errors].join('\n\n') || '（' + agent.name + ' 這一輪沒有回覆內容）';
@@ -914,9 +920,10 @@ exports.start = function start(ctx) {
     if (!chats.length || !segments.length) return;
     if (pauseNote) return; // 專案暫停的交班筆記：全部寫好後會一起通知
     if (shift) { for (const id of chats) await say(id, label(agent) + ' 🔄 對話太長，已經寫好交班筆記，下一輪換成全新的對話接手'); return; }
-    const texts = segments.filter((s) => s.type === 'text').map((s) => s.text);
-    const errors = segments.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
-    const steps = segments.filter((s) => s.type === 'tool').length;
+    const steps = segments.filter((s) => s.type === 'tool' && !s.redo).length;
+    const final = finalSegments(segments);
+    const texts = final.filter((s) => s.type === 'text').map((s) => s.text);
+    const errors = final.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
     let body = label(agent) + (steps ? '（' + steps + ' 個步驟）' : '') + '\n\n' + [...texts, ...errors].join('\n\n');
     if (relayTo && relayTo.length) body += '\n\n📨 轉交給 ' + relayTo.map(label).join('、');
     const files = mediaFiles(agent, texts.join('\n'));

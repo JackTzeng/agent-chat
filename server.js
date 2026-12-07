@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.53.0';
+const VERSION = '3.53.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -1080,6 +1080,8 @@ function parseClaude(ev, emit) {
     }
   } else if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
     for (const b of ev.message.content) {
+      // 專案的 Stop hook 擋下這一輪 → Claude 會接著重寫；之前的文字是草稿（網頁照樣顯示，Telegram 只推之後的段落）
+      if (b.type === 'text' && /^Stop hook feedback/.test(b.text || '')) { emit({ kind: 'tool', text: '↩️ 回合檢查擋下，重寫：' + short(String(b.text).replace(/^Stop hook feedback:?\s*/, ''), 160), redo: true }); continue; }
       if (b.type !== 'tool_result') continue;
       const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x.text || '').join('\n') : '';
       emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, text });
@@ -1302,8 +1304,9 @@ function startRun(agent, userText, opts = {}) {
       return;
     }
     if (e.call) run.calls.push({ ...e.call, at: Date.now() });
-    run.segments.push({ type: e.kind, text: e.text });
-    broadcast({ agentId: agent.id, kind: 'segment', segment: { type: e.kind, text: e.text } });
+    const seg = e.redo ? { type: e.kind, text: e.text, redo: true } : { type: e.kind, text: e.text };
+    run.segments.push(seg);
+    broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
   };
   const parse = agent.engine === 'claude' ? parseClaude : agent.engine === 'agy' ? agy.makeParser(short) : parseCodex;
 
