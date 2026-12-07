@@ -21,6 +21,15 @@ let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
   const msg = inp.slice(inp.lastIndexOf('【使用者訊息】'));
   const tool = (id) => { o({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'roll 1d20' } }] } }); o({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: '16' }] } }); };
   const say = (t) => o({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } });
+  if (msg.includes('錯誤結束測試')) {
+    say('NARRATIVE 唯一一次的敘事');
+    o({ type: 'result', subtype: 'success', is_error: true, terminal_reason: 'tool_denied', errors: ['classifier no verdict'], result: 'NARRATIVE 唯一一次的敘事', total_cost_usd: 0, duration_ms: 5, usage: { input_tokens: 10, output_tokens: 5 } });
+    return;
+  }
+  if (msg.includes('登入錯誤測試')) {
+    o({ type: 'result', subtype: 'success', is_error: true, result: 'Invalid API key · Please run /login', total_cost_usd: 0, duration_ms: 5, usage: { input_tokens: 0, output_tokens: 0 } });
+    return;
+  }
   if (msg.includes('重寫測試') || msg.includes('分段測試')) {
     say('PART1 擲骰前的敘事'); tool('r1'); say('PART2 擲骰後的敘事');
     if (msg.includes('重寫測試')) {
@@ -188,13 +197,22 @@ test('standalone ledger member: no tasks, telegram routing, photos, continuity, 
   tg.push(LEDGER, 111, { text: '分段測試' });
   const multi = await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /PART2/.test(s.text) && !/FINAL/.test(s.text)), 'multi-part reply');
   assert.match(multi.text, /PART1 擲骰前的敘事[\s\S]*PART2 擲骰後的敘事/);
+  // result 標成錯誤、但 result 欄位就是回覆本文：本文只出現一次，⚠️ 只寫原因
+  tg.push(LEDGER, 111, { text: '錯誤結束測試' });
+  const errRep = await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /NARRATIVE/.test(s.text)), 'error-result reply');
+  assert.equal(errRep.text.split('NARRATIVE').length - 1, 1, errRep.text);
+  assert.match(errRep.text, /⚠️ 這一輪沒有正常結束（tool_denied）：classifier no verdict$/);
+  // 沒有回覆本文、result 是錯誤說明 → 照樣附上（登入失效要看得到）
+  tg.push(LEDGER, 111, { text: '登入錯誤測試' });
+  const loginRep = await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /Invalid API key/.test(s.text)), 'login-error reply');
+  assert.match(loginRep.text, /⚠️ 這一輪沒有正常結束：Invalid API key/);
 
   // U3 / A3：照片 → 存到 workspace/attachments/，路徑交給記帳員
   tg.push(LEDGER, 111, { photo: [{ file_id: 'small', file_size: 3 }, { file_id: 'big', file_size: 8 }], caption: '這張收據' });
   await waitFor(() => tg.sent.find((s) => s.token === LEDGER && /解析結果/.test(s.text)), 'U3 reply');
   const att = fs.readdirSync(path.join(dir, 'workspace', 'attachments'));
   assert.equal(att.length, 1); assert.match(att[0], /^tg-\d{8}-\d{6}\.jpg$/);
-  assert.match(runs()[4].prompt, new RegExp('這張收據[\\s\\S]*attachments/' + att[0]));
+  assert.match(runs()[6].prompt, new RegExp('這張收據[\\s\\S]*attachments/' + att[0]));
 
   // U6 / A8：已配對但不在名單的帳號（333）、未配對的帳號（222）→ 不處理
   const before = runs().length, sentBefore = tg.sent.length;

@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.53.1';
+const VERSION = '3.53.2';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -1067,15 +1067,26 @@ function describeClaudeTool(b) {
   }
 }
 
+// Claude result 事件沒正常結束時的說明：subtype／terminal_reason／errors。
+// ev.result 通常就是最後一段回覆（前面已經以 text 送過）→ 和最後一段文字一樣就不再附；不一樣（例如登入、API 錯誤）才附
+function claudeErrorText(ev, lastText) {
+  const why = [ev.subtype && ev.subtype !== 'success' ? ev.subtype : '', ev.terminal_reason || '']
+    .filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join('／');
+  const errs = (Array.isArray(ev.errors) ? ev.errors : []).map((e) => short(typeof e === 'string' ? e : JSON.stringify(e), 200)).filter(Boolean);
+  const res = String(ev.result || '').trim();
+  if (res && res !== String(lastText || '').trim()) errs.push(short(res, 300));
+  return '這一輪沒有正常結束' + (why ? '（' + why + '）' : '') + (errs.length ? '：' + errs.join('；') : '');
+}
+
 // 把各家 CLI 的 JSON 事件轉成統一格式：{kind:'text'|'tool'|'error'|'session'|'done', ...}
-function parseClaude(ev, emit) {
+function parseClaude(ev, emit, seen = {}) {
   if (ev.type === 'rate_limit_event' && ev.rate_limit_info) { updateClaudeUsage(ev.rate_limit_info); return; }
   if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) emit({ kind: 'session', id: ev.session_id });
   else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
     const u = ev.message.usage;
     if (u && u.input_tokens != null) emit({ kind: 'ctx', tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) });
     for (const b of ev.message.content) {
-      if (b.type === 'text' && b.text.trim()) emit({ kind: 'text', text: b.text });
+      if (b.type === 'text' && b.text.trim()) { seen.lastText = b.text; emit({ kind: 'text', text: b.text }); }
       else if (b.type === 'tool_use') emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } });
     }
   } else if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
@@ -1088,7 +1099,8 @@ function parseClaude(ev, emit) {
     }
   } else if (ev.type === 'result') {
     if (ev.session_id) emit({ kind: 'session', id: ev.session_id });
-    if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) emit({ kind: 'error', text: ev.result || ev.subtype });
+    // 沒正常結束：報原因；ev.result 和最後一段回覆一樣就不再附（否則 Telegram 會變成「⚠️＋整段重複」）
+    if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) emit({ kind: 'error', text: claudeErrorText(ev, seen.lastText) });
     // total_cost_usd 是「換算成 API 價格」的估計值；用訂閱帳號登入時不會真的收費
     const cost = typeof ev.total_cost_usd === 'number' ? '≈API價 US$' + ev.total_cost_usd.toFixed(2) : '';
     const u = ev.usage || {};
@@ -1308,7 +1320,7 @@ function startRun(agent, userText, opts = {}) {
     run.segments.push(seg);
     broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
   };
-  const parse = agent.engine === 'claude' ? parseClaude : agent.engine === 'agy' ? agy.makeParser(short) : parseCodex;
+  const parse = agent.engine === 'claude' ? ((seen) => (ev, emit) => parseClaude(ev, emit, seen))({}) : agent.engine === 'agy' ? agy.makeParser(short) : parseCodex;
 
   let buf = '';
   proc.stdout.setEncoding('utf8');
