@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.53.3';
+const VERSION = '3.53.4';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -477,7 +477,7 @@ function parseAgentMd(text) {
     const kv = /^\s*([^:：#]+?)\s*[:：]\s*(.*)$/.exec(line); if (!kv) continue;
     const k = kv[1], v = kv[2].trim();
     if (k === '職責') o.role = v.slice(0, 200);
-    else if (k === '唯讀資料表') o.dataSources = [...new Set(v.split(/[,，、]+/).map((x) => x.trim()).filter((x) => x && x.length <= 20))].slice(0, 5);
+    else if (k === '唯讀資料表') o.dataSources = [...new Set(v.split(/[,，、]+/).map((x) => x.trim()).filter((x) => x && x.length <= 20))].slice(0, todoLib.MAX_SOURCES);
     else if (k === '文件資料夾') o.docFolders = [...new Set(v.split(/[,，、]+/).map((x) => x.trim()).filter(docsLib.validName))].slice(0, 5);
     else if (k === '群組呼叫詞') o.groupWords = [...new Set(v.split(/[,，、\s]+/).map((w) => w.replace(/^@/, '').trim()).filter((w) => w && w.length <= 12))].slice(0, 5);
     else { const f = MD_FLAGS.find(([kk]) => kk === k); if (f) o[f[1]] = yes(v); }
@@ -2007,7 +2007,7 @@ function cleanAgent(input, existingId) {
   if (mtClean.length) a.maintains = mtClean;
   // 📊 唯讀資料表（Google Sheet「設定」分頁登記的名稱，例如「儀器」）：每次對話系統先讀、整理好附給它
   const ds = Array.isArray(input.dataSources) ? input.dataSources : String(input.dataSources || '').split(/[,，、\n]+/);
-  const dsClean = [...new Set(ds.map((x) => String(x).trim()).filter((x) => x && x.length <= 20))].slice(0, 5);
+  const dsClean = [...new Set(ds.map((x) => String(x).trim()).filter((x) => x && x.length <= 20))].slice(0, todoLib.MAX_SOURCES);
   if (dsClean.length) a.dataSources = dsClean;
   // 📚 文件資料夾（data/docs/<名稱>.md）：系統依問題檢索相關段落附給它，它自己不需要檔案權限
   const df = Array.isArray(input.docFolders) ? input.docFolders : String(input.docFolders || '').split(/[,，、\n]+/);
