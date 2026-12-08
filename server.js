@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.53.2';
+const VERSION = '3.54.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -20,6 +20,7 @@ const todoLib = require('./todo');
 const docsLib = require('./docs');
 const caps = require('./caps');
 const capview = require('./capview');
+const mods = require('./modules'); // 🧩 成員模組（agent.modules）
 const toolsLib = require('./tools');
 const harnessLib = require('./harness');
 const { createSecurity, inside, isProtectedEnvKey } = require('./security');
@@ -248,6 +249,8 @@ if (!CONFIG.freshMigrated) {
   CONFIG.freshMigrated = true;
   try { if (fs.existsSync(AGENTS_FILE)) saveConfig(); } catch {}
 }
+// v3.54 遷移：各自的旗標（brief／todoKeeper／freshEachTurn／skillReviewer）→ agent.modules（🧩 成員模組）
+{ let ch = false; for (const a of CONFIG.agents) if (mods.migrate(a)) ch = true; if (ch) { try { if (fs.existsSync(AGENTS_FILE)) saveConfig(); } catch {} } }
 const AGENTS = CONFIG.agents.map(prepAgent);
 function reloadAgents() {
   AGENTS.splice(0, AGENTS.length, ...CONFIG.agents.map(prepAgent));
@@ -409,10 +412,10 @@ let lineBotRef = null; // 建好 lineBot 之後才有值
 let maintRef = null;   // 🔧 維運（建好之後才有值）
 let afterRef = null;   // ⚙️ 每輪結束後執行（建好之後才有值）
 const webOwner = () => todoLib.webOwner(CONFIG.line); // 網頁對話的發言者＝你在 LINE 使用者權限登記的姓名（todo.js）
-const isTodoKeeper = (a) => !!a && a.todoKeeper === true; // 📋 待辦清單能力：只看成員自己的勾選（LINE 群組交給誰是另一件事）
+const isTodoKeeper = (a) => mods.has(a, 'todo'); // 📋 待辦清單能力：只看成員自己的勾選（LINE 群組交給誰是另一件事）
 function accessText(agent) {
   const base = accessBase(agent) + (rtkWanted(agent) && rtkBin() ? '\n【指令輸出精簡】你在 Bash 執行的常見指令（git、測試、建置、列出檔案等）輸出會先經過 rtk 精簡。如果需要完整的原始輸出才能判斷，請在回覆中說明，使用者可以暫時關掉這個選項。' : '');
-  return agent.engine === 'agy' ? base + '\n' + (agy.access(agent) === 'read' ? (isTodoKeeper(agent) || agent.brief ? agy.NO_FILES_NOTE : agy.READ_ONLY_NOTE) : agy.WRITE_NOTE) : base;
+  return agent.engine === 'agy' ? base + '\n' + (agy.access(agent) === 'read' ? (isTodoKeeper(agent) || mods.has(agent, 'brief') ? agy.NO_FILES_NOTE : agy.READ_ONLY_NOTE) : agy.WRITE_NOTE) : base;
 }
 function accessBase(agent) {
   const dirs = agent.extraDirs || [];
@@ -425,7 +428,7 @@ function accessBase(agent) {
 // 角色設定檔（獨立成員常用）：每一輪重新讀取，改了檔案下一句就生效
 // ---------- 🎭 角色範本（.md）：templates/roles 是內建的，data/roles 是你自己的（同檔名會取代內建的）----------
 // 檔案開頭 --- 之間是「欄位: 值」（同一欄位寫多行會累加，例如 allow），下面是人設，{name} 會換成成員名稱
-const ROLE_KEYS = ['kind', 'button', 'name', 'avatar', 'role', 'standalone', 'engine', 'model', 'perm', 'cwd', 'personaFile', 'tgPrefix', 'tools', 'allow', 'env', 'brief', 'todoKeeper', 'skillReviewer', 'dataSources', 'freshEachTurn', 'afterTurn', 'afterTurnIfChanged', 'toast'];
+const ROLE_KEYS = ['kind', 'button', 'name', 'avatar', 'role', 'standalone', 'engine', 'model', 'perm', 'cwd', 'personaFile', 'tgPrefix', 'tools', 'allow', 'env', 'modules', 'brief', 'todoKeeper', 'skillReviewer', 'dataSources', 'freshEachTurn', 'afterTurn', 'afterTurnIfChanged', 'toast'];
 function parseRoleMd(text, file) {
   const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   const t = { file, persona: (m ? m[2] : text).trim() };
@@ -435,6 +438,7 @@ function parseRoleMd(text, file) {
     if (mm[1] === 'allow' || mm[1] === 'env') t[mm[1]] = t[mm[1]] ? t[mm[1]] + '\n' + v : v;
     else t[mm[1]] = v === 'true' ? true : v === 'false' ? false : v;
   }
+  { const ms = mods.fromInput(t); for (const m of mods.LIST) delete t[m.flag]; if (ms.length) t.modules = ms; else delete t.modules; } // 範本寫 modules: todo, fresh（舊的 todoKeeper: true 也認得）
   if (!t.button) t.button = path.basename(file, '.md').replace(/^\d+-/, '');
   t.kind = t.kind === 'team' ? 'team' : 'member';
   return t;
@@ -454,7 +458,6 @@ function loadRoleTemplates() {
 // 用記事本或維修工程師改完存檔，幾秒內生效（不用更新 Agent Chat）；在網頁的成員設定按儲存也會寫回這份檔案。
 // 引擎、模型、權限、資料夾、密鑰「不」放在這裡（安全設定只在網頁改）。改之前會自動備份到 data/agents/.backup/
 const AGENT_MD_DIR = path.join(DATA_DIR, 'agents');
-const MD_FLAGS = [['待辦清單能力', 'todoKeeper'], ['每則開新對話', 'freshEachTurn'], ['現況摘要', 'brief'], ['Skill 審查員', 'skillReviewer']];
 const yes = (v) => /^(是|true|yes|on|1|開)$/i.test(String(v).trim());
 function agentMdFile(a) { return a && a.configMd ? path.join(AGENT_MD_DIR, a.configMd) : null; }
 function renderAgentMd(a) {
@@ -465,14 +468,14 @@ function renderAgentMd(a) {
     '職責: ' + String(a.role || '').replace(/\n/g, ' '),
     '唯讀資料表: ' + (a.dataSources || []).join(', '),
     '文件資料夾: ' + (a.docFolders || []).join(', '),
-    ...MD_FLAGS.map(([k, f]) => k + ': ' + (a[f] ? '是' : '否')),
+    mods.mdLine(a),
     ...(isGroup ? ['群組呼叫詞: ' + ((CONFIG.line.groupWords || []).join(', '))] : []),
     '---', String(a.persona || '').trim(), ''].join('\n');
 }
 function parseAgentMd(text) {
   const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text || ''));
   if (!m) return null;
-  const o = { persona: m[2].replace(/\r\n/g, '\n').trim() };
+  const o = { persona: m[2].replace(/\r\n/g, '\n').trim() }; const modLines = [];
   for (const line of m[1].split(/\r?\n/)) {
     const kv = /^\s*([^:：#]+?)\s*[:：]\s*(.*)$/.exec(line); if (!kv) continue;
     const k = kv[1], v = kv[2].trim();
@@ -480,8 +483,9 @@ function parseAgentMd(text) {
     else if (k === '唯讀資料表') o.dataSources = [...new Set(v.split(/[,，、]+/).map((x) => x.trim()).filter((x) => x && x.length <= 20))].slice(0, 5);
     else if (k === '文件資料夾') o.docFolders = [...new Set(v.split(/[,，、]+/).map((x) => x.trim()).filter(docsLib.validName))].slice(0, 5);
     else if (k === '群組呼叫詞') o.groupWords = [...new Set(v.split(/[,，、\s]+/).map((w) => w.replace(/^@/, '').trim()).filter((w) => w && w.length <= 12))].slice(0, 5);
-    else { const f = MD_FLAGS.find(([kk]) => kk === k); if (f) o[f[1]] = yes(v); }
+    else if (mods.isMdKey(k)) modLines.push([k, v]);
   }
+  const ms = mods.fromMd(modLines, yes); if (ms) o.modules = ms;
   return o;
 }
 const mdSeen = {}; // 成員 id → 最後同步的檔案修改時間
@@ -511,7 +515,7 @@ function syncAgentMds() {
     if (o.role !== undefined) a.role = o.role;
     if (o.dataSources) { if (o.dataSources.length) a.dataSources = o.dataSources; else delete a.dataSources; }
     if (o.docFolders) { if (o.docFolders.length) a.docFolders = o.docFolders; else delete a.docFolders; }
-    for (const [, fl] of MD_FLAGS) if (o[fl] !== undefined) { if (o[fl]) a[fl] = true; else delete a[fl]; }
+    if (o.modules) { if (o.modules.length) a.modules = o.modules; else delete a.modules; }
     if (o.groupWords && CONFIG.line && CONFIG.line.groupAgentId === a.id) CONFIG.line.groupWords = o.groupWords;
     changed = true; console.log('📄 套用 ' + a.name + ' 的設定檔：' + path.basename(f));
   }
@@ -619,7 +623,7 @@ function capabilityReport(a) {
   const L = CONFIG.line || {}, t = a.telegram || {};
   const tg = [t.prefix ? '主 bot 前綴 ' + t.prefix : '', t.botToken ? '專屬 bot' + (t.groups ? '（含群組）' : '') : ''].filter(Boolean).join('、');
   return capview.build(a, { ...actionFacts(a), tools: tools.list(a.id).map((t) => ({ name: t.name, params: t.def.params, approve: t.def.approve, errors: t.errors })), caps: caps.of(a), sources, docs, folders: (a.extraDirs || []).map((d) => ({ path: d.path, mode: d.mode })), permission: perm,
-    agyReadNoFiles: a.engine === 'agy' && agy.access(a) === 'read' && (isTodoKeeper(a) || !!a.brief),
+    agyReadNoFiles: a.engine === 'agy' && agy.access(a) === 'read' && (isTodoKeeper(a) || mods.has(a, 'brief')),
     mcp: mm ? { servers: mm.servers || [], note: mm.note || '' } : { servers: [], note: cs.at ? '' : '還沒檢查過：到「🧰 CLI 狀態」按重新檢查' },
     skills: sk ? { skills: sk.skills || [], note: sk.note || '' } : null,
     line: { group: L.groupAgentId === a.id, dm: L.agentId === a.id }, telegram: tg ? '📱 Telegram：' + tg : '' });
@@ -673,7 +677,7 @@ function buildPrompt(agent, text, opts = {}) {
   }
   const tj = allowAction(agent, 'tool', opts) ? tools.statusText(agent.id) : ''; // 🧩 自己的工具工作現在怎樣（每輪都可能不同，放訊息裡）
   const tb = opts.taskId ? tasks.brief(agent, opts) : ''; // 📋 任務簡報：目標、完成標準、補充指示、進度（每輪更新，放訊息裡）
-  return header + handover + (agent.brief ? '\n\n' + briefText() : '') + (tb ? '\n\n' + tb : '') + (tj ? '\n\n' + tj : '') + '\n\n' + body;
+  return header + handover + (mods.has(agent, 'brief') ? '\n\n' + briefText() : '') + (tb ? '\n\n' + tb : '') + (tj ? '\n\n' + tj : '') + '\n\n' + body;
 }
 
 // 📋 現況摘要（成員設定勾「每輪附上現況摘要」，例如助理）：現在幾點、排程、進行中的任務、等你處理的事。
@@ -1195,7 +1199,7 @@ function startRun(agent, userText, opts = {}) {
       userText = (same ? '【維運資料沒有變動】你負責的成員的設定檔、錯誤回報、紀錄，都跟這段對話前面附的一樣。' : mctx) + '\n\n【管理者說的話】\n' + userText;
     }
   }
-  if (agent.freshEachTurn && !opts.shift && !opts.resume && !opts.taskId && !opts.fresh && !opts.system) {
+  if (mods.has(agent, 'fresh') && !opts.shift && !opts.resume && !opts.taskId && !opts.fresh && !opts.system) {
     opts = { ...opts, fresh: true, shown: opts.shown || userText }; userText = recentTurnsText(agent, opts.scope) + userText;
   }
   const key = sessionKey(agent, opts);
@@ -1411,7 +1415,7 @@ function startRun(agent, userText, opts = {}) {
     if (!opts.taskId && replyText && !run.stopped && !agent.standalone && !groupTurn) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
     // 🛡 Skill 審查員的判定（只認派給它的那一則、而且它還是唯讀成員；沒正常結束不算）
     if (opts.skillReview && replyText && !run.stopped && run.outcome === 'ok') guard('Skill 審查判定', () => {
-      if (agent.skillReviewer !== true || caps.of(agent).acts) return emit({ kind: 'tool', text: '🛡 不採用這個審查：' + agent.name + ' 不是唯讀的 Skill 審查員' });
+      if (!mods.has(agent, 'skillReview') || caps.of(agent).acts) return emit({ kind: 'tool', text: '🛡 不採用這個審查：' + agent.name + ' 不是唯讀的 Skill 審查員' });
       const v = [...replyText.matchAll(/^[\s>*\-•]*【Skill\s*審查】\s*#?(\d+)\s*[｜|]\s*(通過|不通過)\s*(?:[｜|]\s*(.*))?$/gm)].filter((x) => Number(x[1]) === Number(opts.skillReview));
       if (v.length !== 1) return emit({ kind: 'tool', text: '🛡 沒有看到清楚的判定行（要剛好一行「【Skill 審查】#' + opts.skillReview + '｜通過／不通過｜理由」），這個申請還是要你自己審查放行' });
       const r = skills.agentVerdict(opts.skillReview, { pass: v[0][2] === '通過', who: agent.name, note: (v[0][3] || '').trim(), reviewId: opts.skillReviewId });
@@ -1851,7 +1855,7 @@ const cliStatus = cliStatusLib.create({ getBin, run: runCapture, agents: () => A
 // 🛡 Skill 審查員：勾了「Skill 審查員」而且是唯讀（不能改檔、不能執行指令）的成員。會自動執行的 Skill 下載後交給它看，
 //    它回【Skill 審查】#編號｜通過／不通過｜理由。內容裡的【】換成〔〕（避免 Skill 內容假冒判定行）；這一輪用 trust 'group'（不收任何動作行）、
 //    每次新對話。它可能被 Skill 內容騙，所以只是「放行」的一種方式，最後還是要你按核准
-const skillReviewers = () => AGENTS.filter((a) => a.skillReviewer === true && !a.blocked && !caps.of(a).acts);
+const skillReviewers = () => AGENTS.filter((a) => mods.has(a, 'skillReview') && !a.blocked && !caps.of(a).acts);
 function requestSkillReview(req) {
   const rv = skillReviewers()[0];
   if (!rv || !req.gate) return false;
@@ -1990,9 +1994,7 @@ function cleanAgent(input, existingId) {
   }
   if (input.takeTurns) a.takeTurns = true;
   if (a.engine === 'claude' && input.rtk === true) a.rtk = true;
-  if (input.todoKeeper === true) a.todoKeeper = true; // 📋 待辦管家模式
-  if (input.skillReviewer === true) a.skillReviewer = true; // 🛡 Skill 審查員（只有唯讀成員的判定會被採用）
-  if (input.freshEachTurn === true) a.freshEachTurn = true; // 🧹 每則訊息開新對話（只帶最近幾則）
+  { const ms = mods.fromInput(input); if (ms.length) a.modules = ms; } // 🧩 成員模組（舊的 todoKeeper／brief… 旗標也認得）
   // ⚙️ 每輪結束後執行（沙箱外，只限獨立成員）：設定沒變就沿用原本的核准；有變＝你重新核准（記下鎖定檔案的指紋）
   if (input.afterTurn && String(input.afterTurn.command || '').trim()) {
     if (!input.standalone) throw new Error('「每輪結束後執行」只限獨立成員');
@@ -2013,7 +2015,6 @@ function cleanAgent(input, existingId) {
   const df = Array.isArray(input.docFolders) ? input.docFolders : String(input.docFolders || '').split(/[,，、\n]+/);
   const dfClean = [...new Set(df.map((x) => String(x).trim()).filter(docsLib.validName))].slice(0, 5);
   if (dfClean.length) a.docFolders = dfClean;
-  if (input.brief === true) a.brief = true; // 📋 每輪附上現況摘要（時間、排程、任務、待處理）
   if (typeof input.canInterrupt === 'boolean' && !input.standalone) a.canInterrupt = input.canInterrupt;
   if (Array.isArray(input.extraDirs)) {
     const seen = new Set();
@@ -2625,7 +2626,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         agents: CONFIG.agents.map((a) => ({ ...maskAgent(a), caps: caps.of(a) })), teams: CONFIG.teams.map((t) => ({ ...t, sharedWith: sharedWith(t) })), workflow: CONFIG.teams[0].workflow, maxRelayHops: maxHops(), urgentCooldownMin: urgentCooldownMs() / 60000, approveWritableHandoffs: CONFIG.approveWritableHandoffs === true,
         harness: harness.cfg(),
-        options: { engines: ENGINES, efforts: EFFORTS, permissionModes: PERMISSION_MODES, sandboxes: SANDBOXES, agyAccess: AGY_ACCESS },
+        options: { modules: mods.catalog(), engines: ENGINES, efforts: EFFORTS, permissionModes: PERMISSION_MODES, sandboxes: SANDBOXES, agyAccess: AGY_ACCESS },
         appRoot: ROOT, safeRoot: security.safeRoot,
       });
     }
@@ -3064,7 +3065,7 @@ lineBotRef = lineBot;
 // 📄 v3.30 遷移（只做一次）：會對外的 bot（有待辦清單能力、唯讀資料表，或接了 LINE）把行為設定集中到一份 .md
 if (!CONFIG.mdMigrated) {
   const L = CONFIG.line || {};
-  for (const a of CONFIG.agents) if (!a.configMd && (a.todoKeeper || (a.dataSources || []).length || a.id === L.groupAgentId || a.id === L.agentId)) { a.configMd = mdName(a); writeAgentMd(a); console.log('📄 ' + a.name + ' 的行為設定集中到 ' + path.join(AGENT_MD_DIR, a.configMd)); }
+  for (const a of CONFIG.agents) if (!a.configMd && (isTodoKeeper(a) || (a.dataSources || []).length || a.id === L.groupAgentId || a.id === L.agentId)) { a.configMd = mdName(a); writeAgentMd(a); console.log('📄 ' + a.name + ' 的行為設定集中到 ' + path.join(AGENT_MD_DIR, a.configMd)); }
   CONFIG.mdMigrated = true; saveConfig(); reloadAgents();
 }
 // 📊 v3.38 遷移（只做一次）：資料表設定檔只留「怎麼讀」，以前寫在裡面的判讀規則搬到「每位有勾這張表的成員」人設裡的「## 資料表：名稱」段落

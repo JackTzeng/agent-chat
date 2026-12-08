@@ -346,7 +346,7 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   const mdFile = path.join(dir, 'data', 'agents', '待辦管家.md');
   assert.ok(fs.existsSync(mdFile), '遷移：自動建立設定檔');
   let md = fs.readFileSync(mdFile, 'utf8');
-  assert.match(md, /^唯讀資料表: 儀器$/m); assert.match(md, /^待辦清單能力: 是$/m); assert.match(md, /^每則開新對話: 是$/m); assert.match(md, /^群組呼叫詞: 待辦$/m);
+  assert.match(md, /^唯讀資料表: 儀器$/m); assert.match(md, /^模組: 每則開新對話, 待辦清單$/m); assert.match(md, /^群組呼叫詞: 待辦$/m);
   assert.ok(!/channelSecret|channelAccessToken|agyAccess|gemini/.test(md), '設定檔裡沒有密鑰、引擎、權限');
   fs.writeFileSync(mdFile, md.replace(/^職責: .*$/m, '職責: 部門待辦 MD').replace(/\n---\n[\s\S]*$/, '\n---\nMDMARK 你是待辦管家，用繁體中文。\n'));
   await waitFor(async () => /MDMARK/.test((await J('/api/config')).agents.find((a) => a.id === 'todo').persona || ''), '改檔生效');
@@ -355,9 +355,14 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   assert.match((await J('/api/config')).agents.find((a) => a.id === 'todo').persona, /MDMARK/, '格式壞掉不套用');
   const cfgMd = (await J('/api/config')).agents.find((a) => a.id === 'todo');
   await J('/api/agents/todo', 'PUT', { ...cfgMd, freshEachTurn: false });
-  md = fs.readFileSync(mdFile, 'utf8'); assert.match(md, /^每則開新對話: 否$/m); assert.match(md, /MDMARK/, '網頁儲存寫回設定檔');
+  md = fs.readFileSync(mdFile, 'utf8'); assert.match(md, /^模組: 待辦清單$/m); assert.match(md, /MDMARK/, '網頁儲存寫回設定檔');
   assert.ok(fs.readdirSync(path.join(dir, 'data', 'agents', '.backup')).some((f) => f.startsWith('待辦管家-')), '改之前留備份');
   await J('/api/agents/todo', 'PUT', { ...cfgMd, freshEachTurn: true });
+  // 🧩 舊寫法「每則開新對話: 否」仍然認得（和「模組:」一起時，舊寫法再加減）
+  fs.writeFileSync(mdFile, fs.readFileSync(mdFile, 'utf8').replace(/^模組: .*$/m, '模組: 待辦清單, 每則開新對話\n每則開新對話: 否'));
+  await waitFor(async () => JSON.stringify((await J('/api/config')).agents.find((a) => a.id === 'todo').modules) === '["todo"]', '舊寫法生效');
+  await J('/api/agents/todo', 'PUT', { ...cfgMd, freshEachTurn: true });
+  assert.deepEqual((await J('/api/config')).agents.find((a) => a.id === 'todo').modules, ['fresh', 'todo']);
   assert.equal((await J('/api/agents/pm/md', 'POST')).file.endsWith(path.join('agents', 'PM.md')), true, '任何成員都可以開設定檔');
 
   const ping = await J('/api/todo/ping', 'POST'); assert.equal(ping.open, 0); assert.equal(ping.version, '1.0.10');
@@ -445,8 +450,8 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   assert.match(await say('U_wang', 'QUERY 備援'), /你的待辦：/);
   await waitFor(idleTodo, 'todo idle 5');
   const cfgNow = await J('/api/config');
-  assert.equal(cfgNow.agents.find((a) => a.id === 'todo').todoKeeper, true, '舊設定遷移：群組成員補勾待辦清單能力');
-  assert.ok(!cfgNow.agents.find((a) => a.id === 'chat').todoKeeper, '其他成員不受影響');
+  assert.equal(cfgNow.agents.find((a) => a.id === 'todo').modules.includes('todo'), true, '舊設定遷移：群組成員補勾待辦清單能力');
+  assert.ok(!(cfgNow.agents.find((a) => a.id === 'chat').modules || []).includes('todo'), '其他成員不受影響');
   // 系統直接回的話（登記、說明）也記進成員的對話框
   const hist8 = (await J('/api/history/todo')).history;
   assert.ok(hist8.some((x) => x.role === 'user' && /LINE 群組.*我是/.test(x.text || '')), '登記訊息有記進對話框');
@@ -718,7 +723,7 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   await waitFor(idleTodo, 'todo idle KW2');
 
   // 🧹 每則訊息開新對話（舊設定裡有待辦清單能力／資料表的成員自動開啟）：不接續舊的 agy 對話，只附最近 3 則摘要
-  assert.equal((await J('/api/config')).agents.find((a) => a.id === 'todo').freshEachTurn, true, '遷移：自動開啟');
+  assert.equal((await J('/api/config')).agents.find((a) => a.id === 'todo').modules.includes('fresh'), true, '遷移：自動開啟');
   await say('U_wang', 'QUERY 第一句');
   await waitFor(idleTodo, 'todo idle F1');
   await say('U_wang', 'QUERY 第二句');

@@ -1,4 +1,5 @@
 'use strict';
+const mods = require('./modules');
 // 🧰 能力一覽：一位成員「實際」能用什麼——系統替它準備的資料、它能寫的動作行（系統會不會執行、它有沒有被告知）、
 // CLI 本身的權限／MCP／Skill。全部從設定與程式的同一份判斷產生（不是讀人設文字），落差標成 ⚠️。
 // 動作行的「在哪裡執行」由 actionPolicy() 決定；server.js 收動作行、組提示詞都問同一個函式，說的跟做的就不會兩樣。
@@ -52,7 +53,7 @@ function build(agent, h = {}) {
     if (!d.exists) warnings.push('勾了文件資料夾「' + d.name + '」，但找不到它的設定');
     else if (d.status && d.status.error) warnings.push('文件資料夾「' + d.name + '」讀不到：' + d.status.error);
   }
-  if (a.brief) data.push({ name: '🗓 現況摘要（時間、排程、任務）', when: '每則都附', note: '' });
+  if (mods.has(a, 'brief')) data.push({ name: '🗓 現況摘要（時間、排程、任務）', when: '每則都附', note: '' });
   if ((a.maintains || []).length) data.push({ name: '🔧 照顧的成員的設定檔、錯誤回報、紀錄', when: '每則都附（沒變就只送一行）', note: '' });
   // ② 動作行：系統會不會執行 vs 它有沒有被告知
   const actions = [];

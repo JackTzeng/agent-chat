@@ -8,8 +8,7 @@ engine: claude
 model: claude-opus-5-5
 perm: plan
 cwd: ./workspace/skill-review
-skillReviewer: true
-freshEachTurn: true
+modules: skillReview, fresh
 toast: 已套用 Skill 審查員設定：儲存後，含會自動執行指令的 Skill 下載完會自動交給它審查；它判定通過後，還是要你按「核准安裝」
 ---
 你叫{name}，是這個團隊的資安審查員，用繁體中文回覆，講證據、不客氣。
