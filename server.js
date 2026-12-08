@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.51.0';
+const VERSION = '3.53.2';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -672,7 +672,8 @@ function buildPrompt(agent, text, opts = {}) {
     body = '【使用者訊息】\n' + note + text;
   }
   const tj = allowAction(agent, 'tool', opts) ? tools.statusText(agent.id) : ''; // 🧩 自己的工具工作現在怎樣（每輪都可能不同，放訊息裡）
-  return header + handover + (agent.brief ? '\n\n' + briefText() : '') + (tj ? '\n\n' + tj : '') + '\n\n' + body;
+  const tb = opts.taskId ? tasks.brief(agent, opts) : ''; // 📋 任務簡報：目標、完成標準、補充指示、進度（每輪更新，放訊息裡）
+  return header + handover + (agent.brief ? '\n\n' + briefText() : '') + (tb ? '\n\n' + tb : '') + (tj ? '\n\n' + tj : '') + '\n\n' + body;
 }
 
 // 📋 現況摘要（成員設定勾「每輪附上現況摘要」，例如助理）：現在幾點、排程、進行中的任務、等你處理的事。
@@ -1066,26 +1067,40 @@ function describeClaudeTool(b) {
   }
 }
 
+// Claude result 事件沒正常結束時的說明：subtype／terminal_reason／errors。
+// ev.result 通常就是最後一段回覆（前面已經以 text 送過）→ 和最後一段文字一樣就不再附；不一樣（例如登入、API 錯誤）才附
+function claudeErrorText(ev, lastText) {
+  const why = [ev.subtype && ev.subtype !== 'success' ? ev.subtype : '', ev.terminal_reason || '']
+    .filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join('／');
+  const errs = (Array.isArray(ev.errors) ? ev.errors : []).map((e) => short(typeof e === 'string' ? e : JSON.stringify(e), 200)).filter(Boolean);
+  const res = String(ev.result || '').trim();
+  if (res && res !== String(lastText || '').trim()) errs.push(short(res, 300));
+  return '這一輪沒有正常結束' + (why ? '（' + why + '）' : '') + (errs.length ? '：' + errs.join('；') : '');
+}
+
 // 把各家 CLI 的 JSON 事件轉成統一格式：{kind:'text'|'tool'|'error'|'session'|'done', ...}
-function parseClaude(ev, emit) {
+function parseClaude(ev, emit, seen = {}) {
   if (ev.type === 'rate_limit_event' && ev.rate_limit_info) { updateClaudeUsage(ev.rate_limit_info); return; }
   if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) emit({ kind: 'session', id: ev.session_id });
   else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
     const u = ev.message.usage;
     if (u && u.input_tokens != null) emit({ kind: 'ctx', tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) });
     for (const b of ev.message.content) {
-      if (b.type === 'text' && b.text.trim()) emit({ kind: 'text', text: b.text });
+      if (b.type === 'text' && b.text.trim()) { seen.lastText = b.text; emit({ kind: 'text', text: b.text }); }
       else if (b.type === 'tool_use') emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } });
     }
   } else if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
     for (const b of ev.message.content) {
+      // 專案的 Stop hook 擋下這一輪 → Claude 會接著重寫；之前的文字是草稿（網頁照樣顯示，Telegram 只推之後的段落）
+      if (b.type === 'text' && /^Stop hook feedback/.test(b.text || '')) { emit({ kind: 'tool', text: '↩️ 回合檢查擋下，重寫：' + short(String(b.text).replace(/^Stop hook feedback:?\s*/, ''), 160), redo: true }); continue; }
       if (b.type !== 'tool_result') continue;
       const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x.text || '').join('\n') : '';
       emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, text });
     }
   } else if (ev.type === 'result') {
     if (ev.session_id) emit({ kind: 'session', id: ev.session_id });
-    if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) emit({ kind: 'error', text: ev.result || ev.subtype });
+    // 沒正常結束：報原因；ev.result 和最後一段回覆一樣就不再附（否則 Telegram 會變成「⚠️＋整段重複」）
+    if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) emit({ kind: 'error', text: claudeErrorText(ev, seen.lastText) });
     // total_cost_usd 是「換算成 API 價格」的估計值；用訂閱帳號登入時不會真的收費
     const cost = typeof ev.total_cost_usd === 'number' ? '≈API價 US$' + ev.total_cost_usd.toFixed(2) : '';
     const u = ev.usage || {};
@@ -1301,10 +1316,11 @@ function startRun(agent, userText, opts = {}) {
       return;
     }
     if (e.call) run.calls.push({ ...e.call, at: Date.now() });
-    run.segments.push({ type: e.kind, text: e.text });
-    broadcast({ agentId: agent.id, kind: 'segment', segment: { type: e.kind, text: e.text } });
+    const seg = e.redo ? { type: e.kind, text: e.text, redo: true } : { type: e.kind, text: e.text };
+    run.segments.push(seg);
+    broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
   };
-  const parse = agent.engine === 'claude' ? parseClaude : agent.engine === 'agy' ? agy.makeParser(short) : parseCodex;
+  const parse = agent.engine === 'claude' ? ((seen) => (ev, emit) => parseClaude(ev, emit, seen))({}) : agent.engine === 'agy' ? agy.makeParser(short) : parseCodex;
 
   let buf = '';
   proc.stdout.setEncoding('utf8');
@@ -1333,7 +1349,7 @@ function startRun(agent, userText, opts = {}) {
       emit({ kind: 'tool', text: '⏸ 專案暫停，這一輪先停下（重啟後會接著做）' });
       finish();
       hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: true, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
-      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停');
+      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停', run, 'paused');
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
       if (rec && opts.via !== 'timer') rec.restart.push({ agentId: agent.id, text: userText,
@@ -1349,7 +1365,7 @@ function startRun(agent, userText, opts = {}) {
       emit({ kind: 'tool', text: urgent ? '⚡ 收到 ' + ((agentById(urgent.opts.from) || {}).name || '同事') + ' 的緊急派工，這一輪先暫停' : '⚡ 使用者插話，這一輪先暫停' });
       finish();
       hooks.emit('done', { outcome: run.outcome, agent, timerId: null, stopped: false, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
-      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, urgent ? urgent.text : run.interrupt.text);
+      if (opts.taskId) tasks.noteInterrupt(agent, opts, before, urgent ? urgent.text : run.interrupt.text, run, 'interrupted');
       if (agent.engine === 'codex') setTimeout(readCodexUsage, 500);
       if (urgent) {
         // 先做緊急的事（照它自己的任務與對話），做完再接著原本被打斷的工作
@@ -1404,7 +1420,7 @@ function startRun(agent, userText, opts = {}) {
     // 🧩【安裝 Skill】→ 建立安裝申請（等使用者核准，不會自動安裝）
     if (replyText && !run.stopped && allowAction(agent, 'skill', opts)) guard('Skill 安裝申請', () => { for (const r of skills.fromReply(agent, replyText))
       emit({ kind: 'tool', text: r.error ? '🧩 Skill 安裝申請沒有送出：' + r.error : '🧩 已送出 Skill 安裝申請 #' + r.id + '（' + r.source + ' → ' + r.targetLabel + '），下載檢查後等使用者核准' }); });
-    if (replyText && !run.stopped && run.outcome === 'ok' && allowAction(agent, 'tool', opts)) guard('工具申請', () => { for (const r of tools.fromReply(agent, replyText, opts.via || 'web'))
+    if (replyText && !run.stopped && run.outcome === 'ok' && allowAction(agent, 'tool', opts)) guard('工具申請', () => { for (const r of tools.fromReply(agent, replyText, opts.via || 'web', opts.taskId && tasks.isMemberTask(opts.taskId) ? { taskId: opts.taskId } : null))
       emit({ kind: 'tool', text: r.ok ? '🧩 已申請工具「' + r.job.tool + '」#' + r.job.id + (r.job.status === 'wait' ? '，等管理者核准（網頁左下「🧩 工具工作」、Telegram /tool）' : '，已排隊') : '🧩 工具申請沒有送出（' + r.name + '）：' + r.error }); });
     if (replyText && !run.stopped && allowAction(agent, 'schedule', opts)) guard('排程建議', () => { for (const r of timers.collect(agent, replyText, opts.taskId || null))
       emit({ kind: 'tool', text: r.error ? '⏰ 排程建議沒有送出：' + r.error : '⏰ 已送出排程建議（' + timers.describe(r.proposal) + '），等你在「排程」核准' }); });
@@ -1635,6 +1651,7 @@ const harness = harnessLib.create({
 const tasks = taskLib.create({
   CONFIG, AGENTS, agentById, DATA_DIR, hooks, broadcast, dispatch, cancelTask, accessText, urgentHint, harness,
   teams: () => CONFIG.teams, teamById,
+  freeHeader: (a) => freeHeader(a), isBusy: (id) => runs.has(id), toolJobsFor: (taskId) => tools.openFor(taskId), // 獨立成員的任務（v3.53）
 });
 tasks.writeWorkflowDocs();
 
@@ -1863,7 +1880,11 @@ const skills = skillsLib.create({ DATA_DIR, state, saveState: () => saveState(),
 // 🧩 工具模組：成員申請、你核准、背景執行、跑完通知（定義屬於成員：data/members/<id>/tools）
 const tools = toolsLib.create({ state, saveState: () => saveState(), broadcast: (e) => broadcast(e), hooks, security, proctree,
   toolDirOf: (id) => path.join(memberDir(id), 'tools'), agentById, dispatch: (a, t, o) => dispatch(a, t, o), logExchange, appendAudit,
+  taskLive: (id) => tasks.isLive(id),
   redact: (t) => security.redact(t, secretList()), decodeOutput, safeEnv: () => security.safeEnvironment() });
+
+// 📋 任務在等的工具結束了：成功會由工具通知接著做；失敗／被拒絕／取消就交給使用者決定（tasks.onToolEnd）
+hooks.on('tool-job', ({ job, event }) => { if (event === 'end' && job && job.taskId) { try { tasks.onToolEnd(job); } catch (e) { console.error('[tasks] 工具結束處理失敗：' + e.message); } } });
 
 let probing = false;
 async function probeUsage() {
@@ -2498,8 +2519,8 @@ const server = http.createServer(async (req, res) => {
     // ---- 任務 ----
     if (p === '/api/tasks' && req.method === 'GET') return send(res, 200, { active: tasks.active() || null, actives: tasks.actives(), tasks: tasks.list() });
     if (p === '/api/tasks' && req.method === 'POST') {
-      const { goal, teamId } = await readBody(req);
-      try { const t = tasks.start(goal, 'web', teamId); return send(res, 200, { ok: true, id: t.id }); }
+      const { goal, teamId, criteria, memberId } = await readBody(req);
+      try { const t = tasks.start(goal, 'web', teamId, { criteria, memberId }); return send(res, 200, { ok: true, id: t.id }); }
       catch (e) { return send(res, 400, { error: e.message }); }
     }
     if ((m0 = p.match(/^\/api\/tasks\/(\d+)$/)) && req.method === 'GET') {
@@ -2868,6 +2889,14 @@ const server = http.createServer(async (req, res) => {
       const { text } = await readBody(req);
       if (!text || !String(text).trim()) return send(res, 400, { error: '訊息是空的' });
       const queued = mustWait(agent);
+      // 📋「#編號 內容」：這位成員進行中的任務（等回覆→回覆、進行中→加入指示）
+      const hm = agent.standalone && String(text).match(/^\s*#(\d+)\s+([\s\S]+)$/);
+      if (hm) {
+        try {
+          const r = tasks.memberMessage(agent.id, Number(hm[1]), hm[2].trim(), 'web');
+          if (r) return send(res, 200, { ok: true, task: r.task.id, taskAction: r.action, queued: false, cc: [] });
+        } catch (e) { return send(res, 400, { error: e.message }); }
+      }
       if (isTodoKeeper(agent) && todoBook.configured()) {
         // 待辦管家：先讀最新的待辦清單附在訊息裡（它看不到檔案，不附就只能瞎猜）；它寫的動作行，結束後由系統以「管理員（主管）」的身分寫進 Sheet
         let body;
