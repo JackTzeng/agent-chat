@@ -101,30 +101,33 @@ function cellText(v, n) {
 // 預設 300 字（跟 Apps Script、Excel 讀到的上限一樣）；規則段落寫「每格字數」可以改小（例如很寬的表，省額度）
 const CELL_DEFAULT = 300;
 const cellLimit = (prof) => { const n = parseInt(prof && prof.cellChars, 10); return n > 0 ? Math.min(1000, n) : CELL_DEFAULT; };
-// 一般查詢挑「跟這則訊息相關的列」：
-// 1 整格內容出現在訊息裡（例如訊息寫了完整編號）；2 訊息裡的英數字詞（3 字以上）出現在某一格；
-// 3 訊息裡的中文片段（2～8 字）出現在某一格——「歐美嘉」對得到「歐美嘉股份有限公司」。
-//   表名、欄位標題裡的字（例如「物料」）不算；出現在超過一半的列的片段太常見也不算；只取最長的那一級，避免短字亂對
+// 一般查詢挑「跟這則訊息相關的列」：先從訊息找出「條件」，再挑出**全部條件都符合**的列（AND），篩完才由呼叫的人套筆數上限
+// 條件＝訊息裡在表中找得到的詞：英數字詞（3 字以上，例如編號、CART）、中文片段（2～8 字，取最長的，「歐美嘉」對得到「歐美嘉股份有限公司」）
+// 比對＝格子內容「包含」這個詞，不分大小寫，多行的格子整格一起比；同一列不同格各自符合也算
+// 不算條件：表名、欄位標題裡的字（例如「物料」「供應商」）、出現在超過一半列的詞（太常見）、頭尾是虛字的片段（「的物」「嘉的」）
 const CJK_RUN = /[\u3400-\u9fff\uf900-\ufaff]{2,}/g;
+const FILLER = new Set('的和跟與及或在查我幫請哪些嗎呢了要是給找把所都也還就這那個裡有'.split(''));
 function matchRows(H, R, text, extra = []) {
-  const t = String(text || '').toLowerCase().slice(0, 300), words = t.match(/[a-z0-9][a-z0-9._-]{2,}/g) || [];
-  const low = R.map((r) => r.map((v) => String(v == null ? '' : v).trim().toLowerCase()));
+  const t = String(text || '').toLowerCase().slice(0, 300);
+  const low = R.map((r) => r.map((v) => String(v == null ? '' : v).toLowerCase()));
   const skip = [...extra, ...H].map((x) => String(x || '').toLowerCase()).filter(Boolean);
-  const grams = new Set();
-  for (const run of t.match(CJK_RUN) || []) for (let n = Math.min(8, run.length); n >= 2; n--) for (let i = 0; i + n <= run.length; i++) grams.add(run.slice(i, i + n));
-  const limit = Math.max(3, Math.ceil(R.length * 0.5)), good = [];
-  for (const g of grams) {
-    if (skip.some((x) => x.includes(g))) continue;
-    const c = low.reduce((n, cells) => n + (cells.some((x) => x.includes(g)) ? 1 : 0), 0);
-    if (c && c <= limit) good.push(g);
+  const limit = Math.max(3, Math.ceil(R.length * 0.5));
+  const hits = new Map(); // 詞 → 符合的列（index）
+  const tryTerm = (g) => {
+    if (hits.has(g) || skip.some((x) => x.includes(g))) return;
+    const rows = []; low.forEach((cells, k) => { if (cells.some((x) => x.includes(g))) rows.push(k); });
+    if (rows.length && rows.length <= limit) hits.set(g, rows);
+  };
+  for (const w of t.match(/[a-z0-9][a-z0-9._-]{2,}/g) || []) tryTerm(w.replace(/[._-]+$/, ''));
+  for (const run of t.match(CJK_RUN) || []) for (let n = Math.min(8, run.length); n >= 2; n--) for (let i = 0; i + n <= run.length; i++) {
+    const g = run.slice(i, i + n); if (!FILLER.has(g[0]) && !FILLER.has(g[g.length - 1])) tryTerm(g);
   }
-  const best = good.reduce((m, g) => Math.max(m, g.length), 0), top = good.filter((g) => g.length === best);
-  const hit = [];
-  low.forEach((cells, k) => {
-    const exact = cells.some((x) => (x.length >= 2 && t.includes(x)) || (x && words.some((w) => x.includes(w))));
-    if (exact || (top.length && cells.some((x) => top.some((g) => x.includes(g))))) hit.push(R[k]);
-  });
-  return hit;
+  // 只留最長的：被另一個條件包含的（「歐美」在「歐美嘉」裡）不算
+  const keys = [...hits.keys()], terms = keys.filter((g) => !keys.some((o) => o !== g && o.includes(g)));
+  if (!terms.length) return { rows: [], terms: [], counts: [] };
+  let pick = hits.get(terms[0]);
+  for (const g of terms.slice(1)) { const s2 = new Set(hits.get(g)); pick = pick.filter((k) => s2.has(k)); }
+  return { rows: pick.map((k) => R[k]), terms, counts: terms.map((g) => hits.get(g).length) };
 }
 function sourceSummary(src, text, now = Date.now(), prof = null) {
   const H = src.headers || [], R = src.rows || [];
@@ -147,7 +150,7 @@ function sourceSummary(src, text, now = Date.now(), prof = null) {
       '已逾期 ' + b.late.length + ' 筆：', ...list(b.late), '7 天內到期 ' + b.d7.length + ' 筆：', ...list(b.d7), '8～30 天內到期 ' + b.d30.length + ' 筆：', ...list(b.d30));
   }
   if (!dueCols.length && !hasRules(prof)) out.push('（找不到到期日欄位：標題要含「到期」「期限」「效期」「下次」之一，而且內容是日期）');
-  // 相關的列：系統先依訊息裡的名稱、編號挑出來（中文也比對，見 matchRows），只附這些列
+  // 相關的列：系統先依訊息裡的名稱、編號篩出全部條件都符合的列（中文也比對，見 matchRows），只附這些列
   // 規則段落寫了「列出」就只放那幾欄（省額度）；沒寫就放全部欄位
   const cols = prof && (prof.columns || []).length ? prof.columns.map((c) => ({ label: c.label, idx: [...new Set(c.parts.map((x) => colIndex(x, H)))].filter((i) => i >= 0 && i < H.length) })).filter((c) => c.idx.length) : [];
   const fmtRow = cols.length
@@ -155,8 +158,11 @@ function sourceSummary(src, text, now = Date.now(), prof = null) {
     : (r) => '- ' + H.map((h, i) => (String(r[i] || '').trim() ? safe(h, 12) + '=' + cell(r, i) : '')).filter(Boolean).join('｜');
   if (R.length <= 60) out.push('全部資料：', ...R.map(fmtRow));
   else {
-    const MAX = 40, rel = matchRows(H, R, text, [src.name]);
-    if (rel.length) out.push('跟這則訊息相關的列（系統從 ' + R.length + ' 筆裡挑出 ' + rel.length + ' 筆' + (rel.length > MAX ? '，只附前 ' + MAX + ' 筆' : '') + '；沒挑到的列這裡看不到）：', ...rel.slice(0, MAX).map(fmtRow));
+    const MAX = 40, m = matchRows(H, R, text, [src.name]), rel = m.rows;
+    const cond = m.terms.map((g, k) => '「' + safe(g, 20) + '」' + m.counts[k] + ' 筆').join('、');
+    if (rel.length) out.push('跟這則訊息相關的列：系統從全部 ' + R.length + ' 筆裡篩出' + (m.terms.length > 1 ? '同時符合 ' + m.terms.length + ' 個條件（' + cond + '）' : '符合「' + safe(m.terms[0], 20) + '」') + '的共 ' + rel.length + ' 筆' +
+      (rel.length > MAX ? '，下面只附前 ' + MAX + ' 筆（其餘 ' + (rel.length - MAX) + ' 筆沒附，回答時要說明總共 ' + rel.length + ' 筆）' : '，全部附在下面') + '：', ...rel.slice(0, MAX).map(fmtRow));
+    else if (m.terms.length > 1) out.push('（這份表有 ' + R.length + ' 筆，太多不全附。系統用這則訊息的條件篩過：' + cond + '，但同時符合全部條件的是 0 筆，所以沒有附任何一列。請如實告訴使用者沒有同時符合的資料，以及各條件各有幾筆，不要猜。）');
     else out.push('（這份表有 ' + R.length + ' 筆，太多不全附；系統在表裡找不到這則訊息提到的名稱或編號，所以沒有附任何一列。請如實告訴使用者「表裡找不到」，並請對方給更完整的名稱、編號或換個說法，不要說系統沒附資料、也不要猜。）');
   }
   return out.join('\n');
