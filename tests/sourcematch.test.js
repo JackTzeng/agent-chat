@@ -39,3 +39,21 @@ test('60 筆以內照舊全部附上；沒寫「列出」放全部欄位', () =>
   const out = todo.sourceSummary({ name: '小表', headers: H, rows: R.slice(0, 10) }, '隨便問', Date.now());
   assert.ok(out.includes('全部資料：') && out.includes('單位=kg'));
 });
+
+test('第 6 張以後的資料表也會讀（之前只看前 5 張，第 6 張「物料」整個被略過）', async () => {
+  const realFetch = global.fetch;
+  global.fetch = async (url, o) => {
+    const b = JSON.parse(o.body);
+    const data = b.name === '物料' ? { headers: H, rows: R } : { headers: ['欄'], rows: [['x']] };
+    return { status: 200, text: async () => JSON.stringify({ ok: true, name: b.name, sheet: '工作表1', ...data }) };
+  };
+  try {
+    const book = todo.create({ config: { todo: { url: 'https://script.google.com/macros/s/abc/exec', key: 'k' } }, saveConfig() {} });
+    const agent = { id: 'a1', persona: '## 資料表：物料\n列出: 料號, 品名, 供應商\n附上時機: 物料', dataSources: ['儀器', '未結案', 'EM', 'PM', '班表', '物料'] };
+    for (const n of agent.dataSources.slice(0, 5)) agent.persona += '\n## 資料表：' + n + '\n附上時機: 不會對到';
+    const out = await book.sourcesContext(agent, '幫我查 歐美嘉的物料');
+    assert.match(out, /【唯讀資料表：物料/);
+    assert.match(out, /歐美嘉股份有限公司/);
+    assert.ok(todo.MAX_SOURCES >= 10);
+  } finally { global.fetch = realFetch; }
+});

@@ -384,6 +384,8 @@ function rulesSectionFromProfile(name, p) {
 function mergeProfile(conn, rule) { return { ...(conn || {}), ...(rule || {}), url: conn && conn.url, tabs: conn && conn.tabs, tabList: conn && conn.tabList, headerRow: (rule && rule.headerRow) || (conn && conn.headerRow) || 0 }; }
 
 // 這則訊息跟這份表有沒有關係：提到表的名稱或關鍵字才附。設定檔「關鍵字: *」＝每則都附；沒寫就用模式的預設
+// 一位成員最多用幾張唯讀資料表（每則訊息只附「附上時機」對到的，所以多登記幾張不會變貴）
+const MAX_SOURCES = 10;
 const DEFAULT_KEYWORDS = {
   due: ['設備', '儀器', '校驗', '校正', '到期', '逾期', '保養', '效期', '過期', '下次'],
   open: ['未結', '結案', '案件', 'CAPA', 'OOS', 'INC', 'DE', 'CC', '偏差', '異常', '變更', '追蹤', '巡檢'],
@@ -528,13 +530,14 @@ function create(ctx) {
     const names = agent ? agent.dataSources || [] : agentOrNames || [];
     const own = agent ? parseSourceSections(agent.persona).rules : new Map();
     const out = [], skipped = [];
-    for (const n of names.slice(0, 5)) {
+    for (const n of names.slice(0, MAX_SOURCES)) {
       const conn = ctx.sourceProfile ? ctx.sourceProfile(n, agent) : null;
       const prof = mergeProfile(conn, own.get(n) || (hasRules(conn) ? conn : null));
       if (!sourceRelevant(n, prof, text)) { skipped.push(n); continue; }
       try { const src = await readSource(n, agent); out.push(prof.mode === 'open' ? openCasesSummary(src, prof, text, now) : prof.due ? profileSummary(src, prof, text, now) : sourceSummary(src, text, now, prof) + (prof.rules ? '\n【這份表的回答規則】\n' + prof.rules : '')); }
       catch (e) { out.push('【唯讀資料表：' + safe(n, 20) + '】系統現在讀不到（' + short(e.message, 120) + '）。請如實告訴使用者，不要猜。'); }
     }
+    if (names.length > MAX_SOURCES) out.push('（唯讀資料表超過 ' + MAX_SOURCES + ' 張，' + names.slice(MAX_SOURCES).map((x) => safe(x, 20)).join('、') + ' 沒有讀。被問到這幾張時請如實說系統沒附，請管理員減少這位成員的資料表。）');
     if (skipped.length) out.push('（另有唯讀資料表：' + skipped.map((x) => safe(x, 20)).join('、') + '；這則訊息沒提到相關的事，所以沒附。被問到時系統會自動附上，你不用去找。）');
     return out.join('\n\n');
   }
@@ -661,4 +664,4 @@ function webOwner(line) {
 }
 const WEB_OWNER = { userId: 'web', name: '管理員', role: '主管' };
 
-module.exports = { create, mineSection, webOwner, rulesBodyFromProfile, urlProblem, WEB_OWNER, parseReply, normDate, fmtDue, canonOwner, safe, MAX_ACTIONS, claimsWrite, sourceSummary, parseSourceProfile, profileSummary, openCasesSummary, sourceRelevant, renderSourceMd, formFromProfile, parseSourceSections, stripSourceSections, rulesSectionFromProfile, mergeProfile, hasRules };
+module.exports = { create, MAX_SOURCES, mineSection, webOwner, rulesBodyFromProfile, urlProblem, WEB_OWNER, parseReply, normDate, fmtDue, canonOwner, safe, MAX_ACTIONS, claimsWrite, sourceSummary, parseSourceProfile, profileSummary, openCasesSummary, sourceRelevant, renderSourceMd, formFromProfile, parseSourceSections, stripSourceSections, rulesSectionFromProfile, mergeProfile, hasRules };
