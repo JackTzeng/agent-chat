@@ -100,34 +100,54 @@ function cellText(v, n) {
 }
 // 預設 300 字（跟 Apps Script、Excel 讀到的上限一樣）；規則段落寫「每格字數」可以改小（例如很寬的表，省額度）
 const CELL_DEFAULT = 300;
+// 一般查詢最多附幾列（篩完之後）：預設 40；資料表設定檔「最多列數:」（表單欄位）或規則段落可以改，上限 1000（跟讀表上限一樣）
+const ROWS_DEFAULT = 40, ROWS_MAX = 1000;
+const rowLimit = (v) => { const n = parseInt(v, 10); return n > 0 ? Math.min(ROWS_MAX, n) : 0; };
 const cellLimit = (prof) => { const n = parseInt(prof && prof.cellChars, 10); return n > 0 ? Math.min(1000, n) : CELL_DEFAULT; };
-// 一般查詢挑「跟這則訊息相關的列」：先從訊息找出「條件」，再挑出**全部條件都符合**的列（AND），篩完才由呼叫的人套筆數上限
+// 一般查詢挑「跟這則訊息相關的列」：先從訊息找出「條件」，再挑出**全部條件都符合**的列（AND），篩完才由呼叫的人套筆數上限；沒有同時符合的就是 0 筆，不會退回「任一條件」
 // 條件＝訊息裡在表中找得到的詞：英數字詞（3 字以上，例如編號、CART）、中文片段（2～8 字，取最長的，「歐美嘉」對得到「歐美嘉股份有限公司」）
 // 比對＝格子內容「包含」這個詞，不分大小寫，多行的格子整格一起比；同一列不同格各自符合也算
-// 不算條件：表名、欄位標題裡的字（例如「物料」「供應商」）、出現在超過一半列的詞（太常見）、頭尾是虛字的片段（「的物」「嘉的」）
+// 不算條件（noise）：表名、「附上時機」的字、「列出」的欄名、查詢用語（查詢、幫我查…）、頭尾是虛字的片段（「的物」「嘉的」）；中文片段在欄位標題裡也不算（「供應商」）
+// 用「&」（或 ＆、AND）分開寫的＝使用者明講的條件：每一段都一定算數，再常見也不略過；某一段在表裡找不到就是 0 筆
+// 沒用 & 時，出現在超過一半列的詞太常見、不當條件（回傳 dropped，讓模型知道）
 const CJK_RUN = /[\u3400-\u9fff\uf900-\ufaff]{2,}/g;
 const FILLER = new Set('的和跟與及或在查我幫請哪些嗎呢了要是給找把所都也還就這那個裡有'.split(''));
-function matchRows(H, R, text, extra = []) {
+const ASK_WORDS = ['查詢', '查找', '搜尋', '搜索', '查看', '查一下', '列出', '清單', '資料', '幫我', '請問', '哪些', '有哪', '多少', '所有', '全部'];
+function matchRows(H, R, text, noise = []) {
   const t = String(text || '').toLowerCase().slice(0, 300);
   const low = R.map((r) => r.map((v) => String(v == null ? '' : v).toLowerCase()));
-  const skip = [...extra, ...H].map((x) => String(x || '').toLowerCase()).filter(Boolean);
-  const limit = Math.max(3, Math.ceil(R.length * 0.5));
-  const hits = new Map(); // 詞 → 符合的列（index）
-  const tryTerm = (g) => {
-    if (hits.has(g) || skip.some((x) => x.includes(g))) return;
-    const rows = []; low.forEach((cells, k) => { if (cells.some((x) => x.includes(g))) rows.push(k); });
-    if (rows.length && rows.length <= limit) hits.set(g, rows);
+  const skip = [...noise, ...ASK_WORDS].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+  const heads = H.map((x) => String(x || '').toLowerCase()).filter(Boolean);
+  const isCjk = (g) => /[\u3400-\u9fff]/.test(g);
+  const rowsOf = new Map();
+  const rowsFor = (g) => { if (!rowsOf.has(g)) { const rows = []; low.forEach((cells, k) => { if (cells.some((x) => x.includes(g))) rows.push(k); }); rowsOf.set(g, rows); } return rowsOf.get(g); };
+  // 一段文字裡的候選詞（在表裡找得到、不是雜訊），只留最長的
+  const candidates = (part) => {
+    const c = [];
+    const tryTerm = (g) => { if (!g || c.includes(g) || skip.some((x) => x.includes(g)) || (isCjk(g) && heads.some((x) => x.includes(g)))) return; if (rowsFor(g).length) c.push(g); };
+    for (const w of part.match(/[a-z0-9][a-z0-9._-]{2,}/g) || []) tryTerm(w.replace(/[._-]+$/, ''));
+    for (const run of part.match(CJK_RUN) || []) for (let n = Math.min(8, run.length); n >= 2; n--) for (let i = 0; i + n <= run.length; i++) {
+      const g = run.slice(i, i + n); if (!FILLER.has(g[0]) && !FILLER.has(g[g.length - 1])) tryTerm(g);
+    }
+    return c.filter((g) => !c.some((o) => o !== g && o.includes(g)));
   };
-  for (const w of t.match(/[a-z0-9][a-z0-9._-]{2,}/g) || []) tryTerm(w.replace(/[._-]+$/, ''));
-  for (const run of t.match(CJK_RUN) || []) for (let n = Math.min(8, run.length); n >= 2; n--) for (let i = 0; i + n <= run.length; i++) {
-    const g = run.slice(i, i + n); if (!FILLER.has(g[0]) && !FILLER.has(g[g.length - 1])) tryTerm(g);
+  const parts = t.split(/\s*(?:[&＆]+|\band\b)\s*/).map((x) => x.trim()).filter(Boolean);
+  const explicit = parts.length > 1, limit = Math.max(3, Math.ceil(R.length * 0.5));
+  const terms = [], dropped = [];
+  for (const part of explicit ? parts : [t]) {
+    const c = candidates(part);
+    if (explicit && !c.length) { // 明講的條件在表裡找不到：照實算 0 筆（顯示這段文字，去掉查詢用語）
+      let label = part; for (const w of skip) if (w) label = label.split(w).join(' ');
+      label = label.replace(/[的\s?？!！。，,]+/g, ' ').trim();
+      if (label) terms.push(label);
+      continue;
+    }
+    for (const g of c) { if (!explicit && rowsFor(g).length > limit) dropped.push(g); else if (!terms.includes(g)) terms.push(g); }
   }
-  // 只留最長的：被另一個條件包含的（「歐美」在「歐美嘉」裡）不算
-  const keys = [...hits.keys()], terms = keys.filter((g) => !keys.some((o) => o !== g && o.includes(g)));
-  if (!terms.length) return { rows: [], terms: [], counts: [] };
-  let pick = hits.get(terms[0]);
-  for (const g of terms.slice(1)) { const s2 = new Set(hits.get(g)); pick = pick.filter((k) => s2.has(k)); }
-  return { rows: pick.map((k) => R[k]), terms, counts: terms.map((g) => hits.get(g).length) };
+  if (!terms.length) return { rows: [], terms: [], counts: [], dropped };
+  let pick = rowsFor(terms[0]);
+  for (const g of terms.slice(1)) { const s2 = new Set(rowsFor(g)); pick = pick.filter((k) => s2.has(k)); }
+  return { rows: pick.map((k) => R[k]), terms, counts: terms.map((g) => rowsFor(g).length), dropped };
 }
 function sourceSummary(src, text, now = Date.now(), prof = null) {
   const H = src.headers || [], R = src.rows || [];
@@ -158,12 +178,14 @@ function sourceSummary(src, text, now = Date.now(), prof = null) {
     : (r) => '- ' + H.map((h, i) => (String(r[i] || '').trim() ? safe(h, 12) + '=' + cell(r, i) : '')).filter(Boolean).join('｜');
   if (R.length <= 60) out.push('全部資料：', ...R.map(fmtRow));
   else {
-    const MAX = 40, m = matchRows(H, R, text, [src.name]), rel = m.rows;
+    const noise = [src.name, ...((prof && prof.keywords) || []).filter((k) => k !== '*'), ...((prof && prof.columns) || []).map((c) => c.label)];
+    const MAX = rowLimit(prof && prof.maxRows) || ROWS_DEFAULT, m = matchRows(H, R, text, noise), rel = m.rows;
     const cond = m.terms.map((g, k) => '「' + safe(g, 20) + '」' + m.counts[k] + ' 筆').join('、');
     if (rel.length) out.push('跟這則訊息相關的列：系統從全部 ' + R.length + ' 筆裡篩出' + (m.terms.length > 1 ? '同時符合 ' + m.terms.length + ' 個條件（' + cond + '）' : '符合「' + safe(m.terms[0], 20) + '」') + '的共 ' + rel.length + ' 筆' +
       (rel.length > MAX ? '，下面只附前 ' + MAX + ' 筆（其餘 ' + (rel.length - MAX) + ' 筆沒附，回答時要說明總共 ' + rel.length + ' 筆）' : '，全部附在下面') + '：', ...rel.slice(0, MAX).map(fmtRow));
-    else if (m.terms.length > 1) out.push('（這份表有 ' + R.length + ' 筆，太多不全附。系統用這則訊息的條件篩過：' + cond + '，但同時符合全部條件的是 0 筆，所以沒有附任何一列。請如實告訴使用者沒有同時符合的資料，以及各條件各有幾筆，不要猜。）');
+    else if (m.terms.length) out.push('（這份表有 ' + R.length + ' 筆，太多不全附。系統用這則訊息的條件篩過：' + cond + '，同時符合全部條件的是 0 筆，所以沒有附任何一列。請如實告訴使用者沒有符合的資料，以及各條件各有幾筆，不要用別的列代替、也不要猜。）');
     else out.push('（這份表有 ' + R.length + ' 筆，太多不全附；系統在表裡找不到這則訊息提到的名稱或編號，所以沒有附任何一列。請如實告訴使用者「表裡找不到」，並請對方給更完整的名稱、編號或換個說法，不要說系統沒附資料、也不要猜。）');
+    if (m.dropped.length) out.push('（「' + m.dropped.map((g) => safe(g, 20)).join('」「') + '」在表裡出現在超過一半的列，太常見，系統沒拿來篩選。使用者如果要用它篩，請他用「&」分開寫條件，例如「A & B」。）');
   }
   return out.join('\n');
 }
@@ -197,6 +219,7 @@ function parseSourceProfile(text) {
     else if (/^(不算結案日|notClosedDate)$/i.test(k)) p.notCloseKeys = v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean);
     else if (/^(期限欄|deadline)$/i.test(k)) p.deadline = v;
     else if (/^(標題列|headerRow)$/i.test(k)) p.headerRow = parseInt(v, 10) || 0;
+    else if (/^(最多列數|maxRows)$/i.test(k)) p.maxRows = rowLimit(v);
     else if (/^(關鍵字|keywords?)$/i.test(k)) p.keywords = v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean);
     else if (/^(分組名稱|group)$/i.test(k)) p.groupLabel = v;
     else if (/^(範圍|windows)$/i.test(k)) p.windows = v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean);
@@ -322,10 +345,11 @@ function renderSourceMd(f) {
   const tabs = (f.tabs || []).map((t) => ({ label: one(t.label).replace(/^[「『"]|[」』"]$/g, ''), spec: one(t.spec || t.label).replace(/^[「『"]|[」』"]$/g, '') })).filter((t) => t.spec);
   if (tabs.length) L.push('分頁: ' + tabs.map((t) => (t.label && t.label !== t.spec ? t.label + ' = ' + t.spec : t.spec)).join(', '));
   if (parseInt(f.headerRow, 10) > 0) L.push('標題列: ' + parseInt(f.headerRow, 10));
+  if (rowLimit(f.maxRows)) L.push('最多列數: ' + rowLimit(f.maxRows));
   L.push('---', String(f.rules != null ? f.rules : f.note || '').trim());
   return L.join('\n').trim() + '\n';
 }
-function formFromProfile(p) { return p ? { url: p.url || p.urlRaw || '', tabs: p.tabList || [], headerRow: p.headerRow || 0, rules: rulesBodyFromProfile(p) } : null; }
+function formFromProfile(p) { return p ? { url: p.url || p.urlRaw || '', tabs: p.tabList || [], headerRow: p.headerRow || 0, maxRows: p.maxRows || 0, rules: rulesBodyFromProfile(p) } : null; }
 // 設定檔裡的規則 → 表單上顯示的文字（不含「## 資料表：」標題）
 function rulesBodyFromProfile(p) { return hasRules(p) ? rulesSectionFromProfile('x', p).split('\n').slice(1).join('\n') : ''; }
 const hasRules = (p) => !!(p && (p.due || p.mode || (p.columns || []).length || (p.keywords || []).length || String(p.rules || '').trim()));
@@ -356,13 +380,14 @@ const stripSourceSections = (persona) => parseSourceSections(persona).persona;
 function parseRuleLines(lines) {
   const r = { columns: [], windows: [], text: [] };
   for (const raw of lines) {
-    const kv = /^\s*(整理|列出|附上時機|標題列|每格字數)\s*[:：]\s*(.*)$/.exec(raw);
+    const kv = /^\s*(整理|列出|附上時機|標題列|每格字數|最多列數)\s*[:：]\s*(.*)$/.exec(raw);
     if (!kv) { r.text.push(raw); continue; }
     const v = kv[2].trim();
     if (kv[1] === '列出') { for (const c of v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean)) { const [label, spec] = c.includes('=') ? c.split('=').map((x) => x.trim()) : [c, c]; r.columns.push({ label, parts: spec.split('+').map((x) => x.trim()).filter(Boolean) }); } }
     else if (kv[1] === '附上時機') r.keywords = list(v);
     else if (kv[1] === '標題列') r.headerRow = parseInt(v, 10) || 0;
     else if (kv[1] === '每格字數') r.cellChars = parseInt(v, 10) || undefined;
+    else if (kv[1] === '最多列數') r.maxRows = rowLimit(v) || undefined;
     else {
       const parts = v.split(/[｜|]/).map((x) => x.trim()).filter(Boolean), kind = parts.shift() || '';
       const f = {}; for (const p of parts) { const m = /^([^=＝]+?)\s*[=＝]\s*(.*)$/.exec(p); if (m) f[m[1].trim()] = m[2].trim(); }

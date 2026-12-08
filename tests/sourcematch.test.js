@@ -91,3 +91,49 @@ test('多個條件都有、但沒有同時符合的列：說 0 筆並列出各�
   const out = todo.sourceSummary(src2, '丁戊己公司 P20000', Date.now());
   assert.ok(out.includes('同時符合全部條件的是 0 筆') && /「丁戊己公司」200 筆/.test(out) && /「p20000」1 筆/.test(out), out.slice(0, 600));
 });
+
+// 「查詢物料 A & CART」：查詢用語、附上時機的字、列出的欄名都不是條件；& 分開的條件一定算數（再常見也不略過）
+const H3 = ['品號', '品名', '供應商', 'CART用途', '備註'];
+const R3 = [];
+for (let i = 0; i < 388; i++) {
+  const sup = i % 3 === 0 ? '騰達行' : i % 3 === 1 ? '歐美嘉股份有限公司' : '騰達行、永豐化工';
+  R3.push(['' + (20000 + i), '零件' + i, sup, i % 10 < 7 ? 'CART' : '一般', i === 5 ? '舊料號 20217 已停用' : '']);
+}
+const want3 = R3.filter((r) => r[2].includes('騰達行') && r[3] === 'CART');
+const prof3 = todo.mergeProfile({}, todo.parseSourceSections('## 資料表：物料\n列出: 料號 = A, 品名 = B, 供應商 = C, 用途 = D\n附上時機: 物料, 料號, 貨號').rules.get('物料'));
+
+test('「查詢物料 騰達行 & CART」：只用騰達行、CART 兩個條件，CART 很常見也照算', () => {
+  const out = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '查詢物料 騰達行 & CART', Date.now(), prof3);
+  assert.ok(want3.length > 40 && R3.filter((r) => r[3] === 'CART').length > R3.length / 2, '測試資料：CART 超過一半、同時符合的超過 40 筆');
+  assert.ok(out.includes('同時符合 2 個條件（「騰達行」' + R3.filter((r) => r[2].includes('騰達行')).length + ' 筆、「cart」'), out.slice(0, 700));
+  assert.ok(out.includes('的共 ' + want3.length + ' 筆'));
+  const lines = out.split('\n').filter((l) => l.startsWith('- '));
+  assert.ok(lines.length === 40 && lines.every((l) => l.includes('騰達行') && l.includes('用途=CART')));
+  assert.ok(!/「查詢」|「物料」|「料號」/.test(out), '查詢用語、附上時機、列出的欄名不當條件');
+});
+
+test('& 分開的條件在表裡找不到：照實 0 筆，不退回任一條件', () => {
+  const out = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '騰達行 & 不存在的廠商XYZ', Date.now(), prof3);
+  assert.ok(out.includes('同時符合全部條件的是 0 筆') && !out.split('\n').some((l) => l.startsWith('- ')), out.slice(0, 700));
+  const o2 = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '20217 料號', Date.now(), prof3);
+  assert.ok(/符合「20217」的共 2 筆/.test(o2) && !o2.includes('「料號」'), o2.slice(0, 700)); // 品號 20217＋備註寫了 20217 的那列
+});
+
+test('沒用 & 時，太常見的詞不當條件，並告訴模型可以用 & 指定', () => {
+  const out = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '騰達行 cart', Date.now(), prof3);
+  assert.ok(/「cart」.*在表裡出現在超過一半的列/.test(out) && out.includes('用「&」分開寫條件'), out.slice(0, 700));
+});
+
+test('每張表可以設定最多附幾列（表單欄位＝設定檔「最多列數:」），上限 1000', () => {
+  const md = todo.renderSourceMd({ url: 'https://docs.google.com/spreadsheets/d/abc/edit', tabs: [], headerRow: 1, maxRows: 500, rules: '列出: 料號 = A, 品名 = B, 供應商 = C, 用途 = D\n附上時機: 物料' });
+  assert.match(md, /^最多列數: 500$/m);
+  const p = todo.parseSourceProfile(md);
+  assert.strictEqual(p.maxRows, 500); assert.strictEqual(todo.formFromProfile(p).maxRows, 500);
+  const out = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '騰達行 & CART', Date.now(), todo.mergeProfile(p, null));
+  const lines = out.split('\n').filter((l) => l.startsWith('- '));
+  assert.strictEqual(lines.length, want3.length, '設 500 列：同時符合的全部附上'); assert.ok(out.includes('全部附在下面'));
+  assert.strictEqual(todo.parseSourceProfile(md.replace('最多列數: 500', '最多列數: 99999')).maxRows, 1000);
+  const own = todo.parseSourceSections('## 資料表：物料\n最多列數: 10').rules.get('物料');
+  const o2 = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '騰達行 & CART', Date.now(), todo.mergeProfile(p, own));
+  assert.strictEqual(o2.split('\n').filter((l) => l.startsWith('- ')).length, 10, '成員人設的段落可以覆蓋');
+});
