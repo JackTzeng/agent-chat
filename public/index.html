@@ -392,7 +392,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.53.5'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.53.6'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -2933,6 +2933,7 @@ async function openSourceForm(name, { onSaved, agentId } = {}) {
     <div class="fgrid">
       <div class="field"><label>名稱（成員設定與人設裡用這個名字）</label><input id="sf_name" value="${esc(name || '')}" maxlength="20" placeholder="例如：儀器"></div>
       <div class="field"><label>標題列（選填）</label><input id="sf_hdr" type="number" min="0" max="50" value="${esc(String(f.headerRow || ''))}" placeholder="自動判斷"><span class="help">標題在第幾列；空白＝系統自己找（跳過上面的大標）</span></div>
+      <div class="field"><label>最多附幾列（選填）</label><input id="sf_rows" type="number" min="1" max="1000" value="${esc(String(f.maxRows || ''))}" placeholder="40"><span class="help">沒寫「整理」的表：問題篩出的列最多附幾列給成員（空白＝40；60 列以內的表照舊整張附上）。每多 100 列，每則訊息大約多 5,000～10,000 tokens</span></div>
       <div class="field full"><label>網址（瀏覽器上方那串；Google 試算表或雲端硬碟上的 Excel 檔都可以）</label><input id="sf_url" value="${esc(f.url || '')}" placeholder="https://docs.google.com/spreadsheets/d/…"></div>
       <div class="field full"><label>分頁（一行一個；留空＝第一個分頁）</label>
         <textarea id="sf_tabs" rows="4" placeholder="照試算表下方分頁標籤上的字，一行一個，不用加引號&#10;報告上想換個名字可以寫：三廠OOS = 三廠+OOS（+ 表示名稱同時含這些字，有好幾頁時自動挑今年的）">${esc(tabLines(f.tabs))}</textarea></div>
@@ -2963,7 +2964,7 @@ async function openSourceForm(name, { onSaved, agentId } = {}) {
     try { await api('/api/sources/' + encodeURIComponent(name) + q, { method: 'DELETE' }); toast('已刪除'); closeModal2(); if (onSaved) onSaved(null); } catch (e) { toast(e.message); }
   };
   $('sf_save').onclick = async () => {
-    const form = { url: $('sf_url').value.trim(), tabs: tabs(), headerRow: parseInt($('sf_hdr').value, 10) || 0, rules: $('sf_rules').value };
+    const form = { url: $('sf_url').value.trim(), tabs: tabs(), headerRow: parseInt($('sf_hdr').value, 10) || 0, maxRows: parseInt($('sf_rows').value, 10) || 0, rules: $('sf_rules').value };
     try {
       const r = await api('/api/sources/form' + q, { method: 'PUT', body: JSON.stringify({ name: $('sf_name').value.trim(), oldName: name || '', form }) });
       toast('✅ 已儲存資料表「' + r.name + '」'); closeModal2(); if (onSaved) onSaved(r.name);
