@@ -137,3 +137,21 @@ test('每張表可以設定最多附幾列（表單欄位＝設定檔「最多�
   const o2 = todo.sourceSummary({ name: '物料', headers: H3, rows: R3 }, '騰達行 & CART', Date.now(), todo.mergeProfile(p, own));
   assert.strictEqual(o2.split('\n').filter((l) => l.startsWith('- ')).length, 10, '成員人設的段落可以覆蓋');
 });
+
+test('貼過來的「&amp;」還原成 &，不會多出「amp」這個條件', () => {
+  const rows = R3.map((r, i) => (i % 25 === 0 ? [r[0], r[1], r[2], r[3], 'Clamp 夾具'] : r));
+  const out = todo.sourceSummary({ name: '物料', headers: H3, rows }, '物料 騰達行 &amp; CART', Date.now(), prof3);
+  assert.ok(out.includes('同時符合 2 個條件') && !out.includes('「amp」') && out.includes('的共 ' + rows.filter((r) => r[2].includes('騰達行') && r[3] === 'CART').length + ' 筆'), out.slice(0, 700));
+});
+
+test('英數字詞要整個字相符：CART 不會對到 McCarthy、Cartridge；條件在不同欄、排在第 40 列之後也全部查得到', () => {
+  const H4 = ['F', '用途', '品名', '供應商', '製造廠廠址'];
+  const R4 = [];
+  for (let i = 0; i < 389; i++) R4.push(['' + (20000 + i), i >= 200 && i % 7 === 0 ? 'CART' : 'QC共料', i % 4 === 0 ? 'Cartridge 濾心' : '試劑', i % 2 === 0 ? '騰達行股份有限公司' : '岑祥股份有限公司', i % 3 === 0 ? '155 North McCarthy Boulevard' : 'Taipei']);
+  const want = R4.filter((r) => r[1] === 'CART' && r[3].includes('騰達行'));
+  const out = todo.sourceSummary({ name: '物料', headers: H4, rows: R4 }, '物料 騰達行 & CART', Date.now(), todo.mergeProfile({}, todo.parseSourceSections('## 資料表：物料\n列出: 料號 = A, 用途 = B, 供應商 = D\n附上時機: 物料').rules.get('物料')));
+  const lines = out.split('\n').filter((l) => l.startsWith('- '));
+  assert.ok(want.length > 0 && R4.indexOf(want[0]) > 40);
+  assert.ok(out.includes('「cart」' + R4.filter((r) => r[1] === 'CART').length + ' 筆') && out.includes('的共 ' + want.length + ' 筆'), out.slice(0, 700));
+  assert.deepStrictEqual(lines.map((l) => /料號=(\d+)/.exec(l)[1]), want.map((r) => r[0]));
+});

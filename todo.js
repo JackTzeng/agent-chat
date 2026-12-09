@@ -106,7 +106,7 @@ const rowLimit = (v) => { const n = parseInt(v, 10); return n > 0 ? Math.min(ROW
 const cellLimit = (prof) => { const n = parseInt(prof && prof.cellChars, 10); return n > 0 ? Math.min(1000, n) : CELL_DEFAULT; };
 // 一般查詢挑「跟這則訊息相關的列」：先從訊息找出「條件」，再挑出**全部條件都符合**的列（AND），篩完才由呼叫的人套筆數上限；沒有同時符合的就是 0 筆，不會退回「任一條件」
 // 條件＝訊息裡在表中找得到的詞：英數字詞（3 字以上，例如編號、CART）、中文片段（2～8 字，取最長的，「歐美嘉」對得到「歐美嘉股份有限公司」）
-// 比對＝格子內容「包含」這個詞，不分大小寫，多行的格子整格一起比；同一列不同格各自符合也算
+// 比對＝不分大小寫，多行的格子整格一起比；中文「包含」就算，英數字詞要整個字相符（CART ≠ McCarthy）；同一列不同格各自符合也算
 // 不算條件（noise）：表名、「附上時機」的字、「列出」的欄名、查詢用語（查詢、幫我查…）、頭尾是虛字的片段（「的物」「嘉的」）；中文片段在欄位標題裡也不算（「供應商」）
 // 用「&」（或 ＆、AND）分開寫的＝使用者明講的條件：每一段都一定算數，再常見也不略過；某一段在表裡找不到就是 0 筆
 // 沒用 & 時，出現在超過一半列的詞太常見、不當條件（回傳 dropped，讓模型知道）
@@ -114,13 +114,16 @@ const CJK_RUN = /[\u3400-\u9fff\uf900-\ufaff]{2,}/g;
 const FILLER = new Set('的和跟與及或在查我幫請哪些嗎呢了要是給找把所都也還就這那個裡有'.split(''));
 const ASK_WORDS = ['查詢', '查找', '搜尋', '搜索', '查看', '查一下', '列出', '清單', '資料', '幫我', '請問', '哪些', '有哪', '多少', '所有', '全部'];
 function matchRows(H, R, text, noise = []) {
-  const t = String(text || '').toLowerCase().slice(0, 300);
+  // 從網頁、聊天軟體貼過來的字可能帶 HTML 實體（「&amp;」）：先還原，否則「amp」會變成一個條件
+  const t = String(text || '').replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/gi, (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", nbsp: ' ' })[e.toLowerCase()]).toLowerCase().slice(0, 300);
   const low = R.map((r) => r.map((v) => String(v == null ? '' : v).toLowerCase()));
   const skip = [...noise, ...ASK_WORDS].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
   const heads = H.map((x) => String(x || '').toLowerCase()).filter(Boolean);
   const isCjk = (g) => /[\u3400-\u9fff]/.test(g);
   const rowsOf = new Map();
-  const rowsFor = (g) => { if (!rowsOf.has(g)) { const rows = []; low.forEach((cells, k) => { if (cells.some((x) => x.includes(g))) rows.push(k); }); rowsOf.set(g, rows); } return rowsOf.get(g); };
+  // 英數字詞要整個字相符（前後不是英數字）：CART 不會對到 McCarthy、Cartridge；中文片段照舊「包含」
+  const hasIn = (g) => { if (isCjk(g)) return (x) => x.includes(g); const re = new RegExp('(?<![a-z0-9])' + g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9])'); return (x) => re.test(x); };
+  const rowsFor = (g) => { if (!rowsOf.has(g)) { const rows = [], f = hasIn(g); low.forEach((cells, k) => { if (cells.some(f)) rows.push(k); }); rowsOf.set(g, rows); } return rowsOf.get(g); };
   // 一段文字裡的候選詞（在表裡找得到、不是雜訊），只留最長的
   const candidates = (part) => {
     const c = [];
