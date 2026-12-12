@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.55.0';
+const VERSION = '3.55.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -1387,6 +1387,7 @@ function startRun(agent, userText, opts = {}) {
     run.exitCode = code;
     if (!run.stopped) noteCliRun(agent, run, code);
     if (agent.engine === 'agy' && !run.stopped) agyAfter(agent, run, emit, code, roBefore);
+    if (agent.engine === 'codex' && !run.stopped) codexAfter(agent, run, emit);
     if (run.stopped) emit({ kind: 'error', text: '⏹ 已手動停止' });
     else if (code && !run.finished && !run.segments.some((s) => s.type === 'error')) {
       const tail = decodeOutput(run.stderr).trim().split(/\r?\n/).slice(-6).join('\n');
@@ -1505,6 +1506,38 @@ function agyAfter(agent, run, emit, code, roBefore) {
   saveState();
   emit({ kind: 'error', text: '🚨 ' + agent.name + ' 是唯讀成員，但這一輪之後資料夾裡有檔案被改了：' + list + '\n唯讀限制沒有擋住，已先暫停這位成員。請確認那些檔案，再到「⚙️ 設定」按儲存解除暫停（或改用可寫入的存取等級）。' });
   hooks.emit('readonly-violation', { agent, changes });
+}
+
+// ---------- 🔢 Codex 版本太舊，認不得新模型 ----------
+// 新模型要新版 Codex 才能用（例如 gpt-6.3-astra 要 0.177.0 以上）。舊版會先印「Model metadata for `x` not found」，
+// 再被伺服器擋下「The 'x' model is not supported when using Codex with a ChatGPT account」。
+// 常見情況是電腦上有兩份 codex（npm 的 codex.cmd 和官方安裝程式的 codex.exe），你在終端機用的是新的、Agent Chat 找到的是舊的。
+const CODEX_MODEL_ERR = /model is not supported when using Codex with a ChatGPT account|Model metadata for `[^`]*` not found/i;
+const codexVer = { bin: null, version: null, at: 0 };
+// 只在出現上面的錯誤時才查（很少發生，同步查一次、記 10 分鐘）；不在啟動時查，避免平常多跑一個程式
+function codexVersion(bin) {
+  if (codexVer.bin === bin && Date.now() - codexVer.at < 10 * 60000) return codexVer.version;
+  let v = null;
+  try {
+    const needShell = IS_WIN && !/\.exe$/i.test(bin);
+    const out = execFileSync(needShell && /\s/.test(bin) ? '"' + bin + '"' : bin, ['--version'],
+      { encoding: 'utf8', timeout: 8000, windowsHide: true, shell: needShell, env: security.safeEnvironment(), stdio: ['ignore', 'pipe', 'ignore'] });
+    v = (out.trim().split(/\r?\n/)[0] || '').slice(0, 60) || null;
+  } catch {}
+  Object.assign(codexVer, { bin, version: v, at: Date.now() });
+  return v;
+}
+function codexModelHint(agent, bin, ver) {
+  return '🔧 Codex 說不認得或不支援「' + (agent.model || '預設模型') + '」。模型代號沒有錯的話，通常是 Agent Chat 用的 Codex 版本太舊：新模型要新版 Codex 才能用（GPT-6.3 Astra 要 0.177 以上）。\n' +
+    'Agent Chat 用的 Codex：' + (bin || '（找不到）') + '（' + (ver ? '版本 ' + ver : '版本查不到') + '）\n' +
+    '怎麼修：在 PowerShell 執行 npm install -g @openai/codex@latest，再按「⬆️ 更新／重新啟動」。' +
+    '如果你在終端機用的 codex 是另一份（PowerShell 輸入 where.exe codex 可以看到全部），也可以在 local-settings.txt 加一行 CODEX_BIN=那個 codex 的完整路徑，再重新啟動。';
+}
+function codexAfter(agent, run, emit) {
+  const errs = run.segments.filter((s) => s.type === 'error').map((s) => s.text).join('\n');
+  if (!CODEX_MODEL_ERR.test(errs + '\n' + decodeOutput(run.stderr))) return;
+  const bin = getBin('codex');
+  emit({ kind: 'error', text: codexModelHint(agent, bin, bin ? codexVersion(bin) : null) });
 }
 
 // ---------- 🪫 agy 額度 ----------
