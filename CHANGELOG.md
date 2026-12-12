@@ -4,6 +4,7 @@
 🔧 **Codex 成員選 GPT-6.3 Astra 出錯的修正**
 - 原因：模型代號 `gpt-6.3-astra` 是對的，但這個模型要 **Codex CLI 0.177 以上**（Codex 的模型清單標 `minimal_client_version: 0.177.0`）。Agent Chat 呼叫到的 codex 比較舊時，會出現「Model metadata for `gpt-6.3-astra` not found」和「The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account」。常見情況是電腦上有兩份 codex，你在終端機用的是新的、Agent Chat 找到的是舊的。v3.53.8 加選項時沒有確認這點
 - Codex 回這兩種錯誤時，後面附一段中文說明：Agent Chat 用的是哪一份 codex（完整路徑）、版本，以及怎麼更新（`npm install -g @openai/codex@latest`，或在 local-settings.txt 用 `CODEX_BIN=` 指定另一份）
+- 只有這一輪真的失敗才附（「Model metadata … not found」單獨出現只是警告，成功的一輪不受影響）；原本的錯誤與結束碼照樣顯示；LINE 群組／同事一對一只顯示「請管理者更新 Codex」，不顯示本機路徑
 - 🧰 CLI 狀態頁的「🔑 登入」分頁顯示每個 CLI 實際用的執行檔路徑
 - 模型選單的 GPT-6.3 Astra 標「需 Codex 0.177 以上」；README 模型表加註
 

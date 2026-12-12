@@ -20,6 +20,8 @@ let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
     o({ type: 'turn.failed', error: { message: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account." } });
     process.exitCode = 1; return;
   }
+  if (inp.includes('WARNONLY')) console.error('Model metadata for \`gpt-6.3-astra\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.');
+  if (inp.includes('NETERR')) { console.error('Model metadata for \`gpt-6.3-astra\` not found. Defaulting to fallback metadata.'); console.error('stream error: connection reset NETX'); process.exitCode = 2; return; }
   if (inp.includes('OTHERERR')) { o({ type: 'turn.failed', error: { message: 'stream disconnected' } }); process.exitCode = 1; return; }
   o({ type: 'item.completed', item: { type: 'agent_message', text: '收到' } });
   o({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } });
@@ -80,6 +82,20 @@ test('codex model-not-supported error gets a hint with the codex path and versio
   const t2 = errText(await lastReply('kai'));
   assert.match(t2, /stream disconnected/);
   assert.doesNotMatch(t2, /🔧 Codex/);
+
+  // 只有警告、這一輪成功：不附說明、不算失敗
+  await api('/api/chat/kai', 'POST', { text: 'WARNONLY 你好' });
+  await idle('kai');
+  const w = await lastReply('kai');
+  assert.equal(errText(w).includes('🔧 Codex'), false);
+  assert.equal((w.segments || []).some((x) => x.type === 'error'), false, JSON.stringify(w));
+
+  // 別的原因失敗、stderr 也有警告：原本的錯誤（結束碼＋stderr）照樣顯示，再附說明
+  await api('/api/chat/kai', 'POST', { text: 'NETERR' });
+  await idle('kai');
+  const t3 = errText(await lastReply('kai'));
+  assert.match(t3, /CLI 結束碼 2[\s\S]*NETX/);
+  assert.match(t3, /🔧 Codex 說不認得/);
 
   // 正常回覆不受影響
   await api('/api/chat/kai', 'POST', { text: '一般的一句' });

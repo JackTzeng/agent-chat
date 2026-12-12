@@ -1387,12 +1387,12 @@ function startRun(agent, userText, opts = {}) {
     run.exitCode = code;
     if (!run.stopped) noteCliRun(agent, run, code);
     if (agent.engine === 'agy' && !run.stopped) agyAfter(agent, run, emit, code, roBefore);
-    if (agent.engine === 'codex' && !run.stopped) codexAfter(agent, run, emit);
     if (run.stopped) emit({ kind: 'error', text: '⏹ 已手動停止' });
     else if (code && !run.finished && !run.segments.some((s) => s.type === 'error')) {
       const tail = decodeOutput(run.stderr).trim().split(/\r?\n/).slice(-6).join('\n');
       emit({ kind: 'error', text: 'CLI 結束碼 ' + code + (tail ? '\n' + tail : '') });
     }
+    if (agent.engine === 'codex' && !run.stopped) codexAfter(agent, run, emit, code); // 放在結束碼說明之後，原本的錯誤照樣看得到
     // 這一輪的結果：只有 ok 才能推進任務、寫入外部資料（待辦）、跑每輪結束後指令
     run.outcome = run.stopped ? 'stopped' : (code !== 0 || run.segments.some((x) => x.type === 'error')) ? 'error' : 'ok';
     if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
@@ -1524,7 +1524,7 @@ function codexVersion(bin) {
       { encoding: 'utf8', timeout: 8000, windowsHide: true, shell: needShell, env: security.safeEnvironment(), stdio: ['ignore', 'pipe', 'ignore'] });
     v = (out.trim().split(/\r?\n/)[0] || '').slice(0, 60) || null;
   } catch {}
-  Object.assign(codexVer, { bin, version: v, at: Date.now() });
+  Object.assign(codexVer, { bin, version: v, at: v ? Date.now() : Date.now() - 10 * 60000 + 30000 }); // 查不到只記 30 秒
   return v;
 }
 function codexModelHint(agent, bin, ver) {
@@ -1533,9 +1533,14 @@ function codexModelHint(agent, bin, ver) {
     '怎麼修：在 PowerShell 執行 npm install -g @openai/codex@latest，再按「⬆️ 更新／重新啟動」。' +
     '如果你在終端機用的 codex 是另一份（PowerShell 輸入 where.exe codex 可以看到全部），也可以在 local-settings.txt 加一行 CODEX_BIN=那個 codex 的完整路徑，再重新啟動。';
 }
-function codexAfter(agent, run, emit) {
+function codexAfter(agent, run, emit, code) {
   const errs = run.segments.filter((s) => s.type === 'error').map((s) => s.text).join('\n');
+  // 只有這一輪真的失敗才附（「Model metadata … not found」單獨出現只是警告，成功的一輪不能被改成失敗）
+  if (!code && !errs) return;
   if (!CODEX_MODEL_ERR.test(errs + '\n' + decodeOutput(run.stderr))) return;
+  const o = run.opts || {};
+  // LINE 群組／同事一對一看不到本機路徑與管理者的修法，只說請管理者更新
+  if (o.line || o.trust === 'group') return emit({ kind: 'error', text: '🔧 這台電腦上的 Codex 版本太舊，還不能用「' + (agent.model || '預設模型') + '」，請管理者更新 Codex。' });
   const bin = getBin('codex');
   emit({ kind: 'error', text: codexModelHint(agent, bin, bin ? codexVersion(bin) : null) });
 }
