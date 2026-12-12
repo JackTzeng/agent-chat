@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.56.0';
+const VERSION = '3.57.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -193,11 +193,24 @@ function blockedHelp(reason) {
   return '怎麼處理：到這位成員的「⚙️ 設定」修改，或按左下角「🐞 問題回報」把檔案給 Claude 看。';
 }
 // 🖥 本地 LLM 成員只做文字對話：用不到的設定（模組、資料表、資料夾、工具限制、輪流、插話…）執行時一律不看
-const LOCAL_UNUSED = ['modules', 'brief', 'todoKeeper', 'skillReviewer', 'freshEachTurn', 'dataSources', 'docFolders', 'maintains', 'afterTurn', 'personaFile', 'env', 'tools', 'allowedTools', 'disallowedTools', 'extraDirs', 'takeTurns', 'canInterrupt', 'canHandoffTo', 'rtk', 'effort', 'permissionMode', 'sandbox', 'agyAccess'];
-const stripLocal = (a) => { const o = { ...a }; for (const k of LOCAL_UNUSED) delete o[k]; return o; };
+// 可以用的（v3.57）：📚 文件資料夾、📊 資料表、📄 角色設定檔、🧹 每則開新對話（fresh）——都是系統先準備好資料附給它，不需要模型寫動作行；
+// 額外資料夾只用來讓系統讀文件資料夾（一律唯讀，模型自己讀不到檔案）
+const LOCAL_UNUSED = ['brief', 'todoKeeper', 'skillReviewer', 'maintains', 'afterTurn', 'env', 'tools', 'allowedTools', 'disallowedTools', 'takeTurns', 'canInterrupt', 'canHandoffTo', 'rtk', 'effort', 'permissionMode', 'sandbox', 'agyAccess'];
+const LOCAL_MODULES = ['fresh'];
+const stripLocal = (a) => {
+  const o = { ...a }; for (const k of LOCAL_UNUSED) delete o[k];
+  if (o.freshEachTurn) { o.modules = [...new Set([...(o.modules || []), 'fresh'])]; delete o.freshEachTurn; }
+  if (o.modules) { o.modules = o.modules.filter((m) => LOCAL_MODULES.includes(m)); if (!o.modules.length) delete o.modules; }
+  if (o.extraDirs) o.extraDirs = o.extraDirs.map((d) => ({ ...d, mode: 'ro' }));
+  return o;
+};
 const prepAgent = (a) => {
   try {
-    if (a.engine === localllm.ENGINE) { a = stripLocal(a); localllm.checkBaseUrl(localllm.settings(a).baseUrl); return { ...a, cwd: path.resolve(ROOT, 'workspace') }; } // 不用工作資料夾
+    if (a.engine === localllm.ENGINE) { // 不用工作資料夾
+      a = stripLocal(a); localllm.checkBaseUrl(localllm.settings(a).baseUrl);
+      for (const d of a.extraDirs || []) security.assertAllowedDir(d.path, { mustExist: true });
+      return { ...a, cwd: path.resolve(ROOT, 'workspace') };
+    }
     const cwd = security.assertAllowedDir(a.cwd || './workspace');
     security.checkAgent({ ...a, cwd });
     fs.mkdirSync(cwd, { recursive: true });
@@ -1184,16 +1197,62 @@ function localSystem(agent) {
   const L = ['你是「' + agent.name + '」' + (agent.role ? '，' + agent.role : '') + '。'];
   const persona = todoLib.stripSourceSections(agent.persona || '').trim();
   if (persona) L.push(persona);
+  if (agent.personaFile) { // 📄 角色設定檔：每一輪重讀，改檔案下一句就生效；最多佔可用 context 的一半，不然每一輪都會超過
+    let t = personaFileText(agent);
+    const S = localllm.settings(agent), cap = Math.floor((S.contextLimit - S.max_tokens) / 2);
+    if (localllm.estTokens(t) > cap) {
+      let lo = 0, hi = t.length;
+      while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (localllm.estTokens(t.slice(0, mid)) + 20 <= cap) lo = mid; else hi = mid - 1; }
+      t = t.slice(0, lo) + '\n……（角色設定檔太長，超過 context 上限的一半，後面省略）';
+    }
+    L.push(t);
+  }
   return L.join('\n\n');
 }
 // 同一個對話範圍的對話紀錄（不含任務的），由舊到新；裁切交給 localllm.buildMessages
 function localHistory(agent, opts) {
   const scope = opts.scope || null;
-  return loadHistory(agent.id).filter((m) => (m.scope || null) === scope && !m.taskId && !m.sys).slice(-200).map((m) => (m.role === 'user'
+  const h = loadHistory(agent.id).filter((m) => (m.scope || null) === scope && !m.taskId && !m.sys).slice(-200).map((m) => (m.role === 'user'
     ? { role: 'user', content: m.text || '' }
     : { role: 'assistant', content: (m.segments || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n\n') }));
+  return mods.has(agent, 'fresh') ? h.slice(-localllm.RECENT_KEEP) : h; // 🧹 每則開新對話：只帶最近 3 輪
+}
+// 📚📊 本地 LLM 的附加資料：文件資料夾（照分數一段一段加）＋資料表（放不下就截斷），合計不超過 budget token。稽核紀錄記附了哪幾篇
+const LOCAL_REFS_HEAD = '【系統附的參考資料】回答時優先根據下面的資料，並說出出自哪個檔案或哪張表；資料裡沒有的就說查不到，不要自己編。';
+async function localRefs(agent, text, budget, meta = {}) {
+  const parts = [], notes = [];
+  let left = budget - localllm.estTokens(LOCAL_REFS_HEAD) - 4, files = [], dropped = 0, tables = []; // 先扣開頭那一句使用說明
+  if ((agent.docFolders || []).length && left > 0) {
+    try {
+      const mine = docBookOf(agent.id), own = agent.docFolders.filter((n) => mine.form(n)), rest = agent.docFolders.filter((n) => !own.includes(n));
+      const o = { budget: left, cost: localllm.estTokens };
+      const r1 = own.length ? await mine.context({ ...agent, docFolders: own }, text, o) : { text: '', files: [], dropped: 0 };
+      o.budget = left - localllm.estTokens(r1.text);
+      const r2 = rest.length ? await docBook.context({ ...agent, docFolders: rest }, text, o) : { text: '', files: [], dropped: 0 };
+      const t = [r1.text, r2.text].filter(Boolean).join('\n\n');
+      files = [...r1.files, ...r2.files]; dropped = (r1.dropped || 0) + (r2.dropped || 0);
+      if (t) { parts.push(t); left -= localllm.estTokens(t); }
+      if (files.length) notes.push('📚 附了 ' + files.length + ' 篇：' + files.slice(0, 5).map((f) => f.replace(/^[^:]+:/, '')).join('、') + (files.length > 5 ? '…' : '') + (dropped ? '（放不下，少附 ' + dropped + ' 段）' : ''));
+      else if (dropped) notes.push('📚 找到 ' + dropped + ' 段相關文件，但附加資料上限放不下，這次沒有附');
+    } catch (e) { parts.push('【文件資料夾】（系統讀取失敗：' + e.message + '。請如實說現在查不到，不要自己編。）'); }
+  }
+  if ((agent.dataSources || []).length && todoBook.configured() && left > 50) {
+    try {
+      let t = await todoBook.sourcesContext(agent, text);
+      if (t && localllm.estTokens(t) > left) { // 從後面截斷到放得下
+        let lo = 0, hi = t.length;
+        while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (localllm.estTokens(t.slice(0, mid)) + 30 <= left) lo = mid; else hi = mid - 1; }
+        t = t.slice(0, lo) + '\n……（附加資料上限放不下，後面省略）'; notes.push('📊 資料表內容太長，只附了前面一部分');
+      }
+      if (t) { parts.push(t); left -= localllm.estTokens(t); tables = agent.dataSources.slice(0, 10); }
+    } catch (e) { parts.push('【資料表】（系統讀取失敗：' + e.message + '）'); }
+  }
+  const audit = (files.length || dropped || tables.length) ? { ts: Date.now(), type: 'docs', via: meta.via || '', who: String(meta.who || '').slice(0, 40), query: security.redact(String(text || '').slice(0, 300)), files: files.slice(0, 10), tables, dropped, budget } : null;
+  const body = parts.join('\n\n');
+  return { text: body ? LOCAL_REFS_HEAD + '\n\n' + body : '', notes, audit };
 }
 function localStart(agent, req) {
+  if (req && req.prepare) return localllm.start({ agent, prepare: req.prepare });
   if (req && !req.error) return localllm.start({ agent, messages: req.messages, info: { dropped: req.dropped, tokens: req.tokens } });
   return localllm.start({ agent, messages: [], error: '📏 ' + ((req && req.error) || '組不出請求') });
 }
@@ -1224,7 +1283,7 @@ function startRun(agent, userText, opts = {}) {
       userText = (same ? '【維運資料沒有變動】你負責的成員的設定檔、錯誤回報、紀錄，都跟這段對話前面附的一樣。' : mctx) + '\n\n【管理者說的話】\n' + userText;
     }
   }
-  if (mods.has(agent, 'fresh') && !opts.shift && !opts.resume && !opts.taskId && !opts.fresh && !opts.system) {
+  if (mods.has(agent, 'fresh') && agent.engine !== localllm.ENGINE && !opts.shift && !opts.resume && !opts.taskId && !opts.fresh && !opts.system) {
     opts = { ...opts, fresh: true, shown: opts.shown || userText }; userText = recentTurnsText(agent, opts.scope) + userText;
   }
   const key = sessionKey(agent, opts);
@@ -1242,7 +1301,20 @@ function startRun(agent, userText, opts = {}) {
   const isLocal = agent.engine === localllm.ENGINE;
   // 🖥 本地 LLM：不用 CLI 的開頭說明，自己組 messages（人設＋同一個對話範圍的最近對話＋這一則），超過 context 從最舊的裁
   let llmReq = null;
-  if (isLocal && !blocked) { try { llmReq = localllm.buildMessages({ system: localSystem(agent), history: localHistory(agent, opts), user: userText, llm: localllm.settings(agent) }); } catch (e) { llmReq = { error: e.message }; } }
+  if (isLocal && !blocked) {
+    const L = localllm.settings(agent), system = localSystem(agent), history = localHistory(agent, opts), user = userText;
+    const hasRef = L.refsTokens > 0 && ((agent.docFolders || []).length || ((agent.dataSources || []).length && todoBook.configured())); // 附加資料上限 0＝不附
+    if (!hasRef) { try { llmReq = localllm.buildMessages({ system, history, user, llm: L }); } catch (e) { llmReq = { error: e.message }; } }
+    else llmReq = { prepare: async () => { // 先查文件資料夾／資料表（附加資料的上限算進預算，不擠掉最近的對話）
+      const budget = localllm.refsBudget({ system, history, user, llm: L });
+      const who = opts.from ? ((agentById(opts.from) || {}).name || '') : opts.via === 'web' || !opts.via ? '管理員' : opts.via;
+      const r = budget > localllm.estTokens(LOCAL_REFS_HEAD) + 40 ? await localRefs(agent, opts.shown || user, budget, { via: opts.via || 'web', who }) : { text: '', notes: ['📚 對話已經很長，這一輪沒有空間附文件／資料表'] };
+      const m = localllm.buildMessages({ system, refs: r.text, history, user, llm: L });
+      if (m.refsDropped) { r.notes = ['📚 附加資料會擠掉最近的對話，這一輪沒有附（最近的對話優先）']; if (r.audit) r.audit = { ...r.audit, files: [], tables: [], notAttached: r.audit.files.length + r.audit.tables.length }; }
+      if (r.audit) appendAudit(agent, r.audit); // 寫在組好請求之後：稽核記的是真的送出去的
+      return { ...m, notes: r.notes };
+    } };
+  }
   const prompt = isLocal ? '' : buildPrompt(agent, userText, opts);
   if (!blocked && agent.engine === 'agy' && state.agyHold && state.agyHold[agent.id]) blocked = '唯讀限制沒有擋住（上一輪有檔案被改），已暫停這位成員';
   // 🪫 agy 額度用完：同事轉交、任務、排程直接退回（不浪費一次呼叫）；你自己直接傳的訊息照樣試，成功就自動解除
@@ -2089,7 +2161,7 @@ function cleanAgent(input, existingId) {
   if (!a.model) delete a.model;
   if (!a.effort) delete a.effort;
   cleanStandalone(a, input, existingId);
-  if (a.engine === localllm.ENGINE) for (const k of LOCAL_UNUSED) delete a[k];
+  if (a.engine === localllm.ENGINE) { const s = stripLocal(a); for (const k of Object.keys(a)) if (!(k in s)) delete a[k]; Object.assign(a, s); }
   if (!a.standalone) {
     const tid = String(input.team || '').trim();
     a.team = teamById(tid) ? tid : (CONFIG.agents.find((x) => x.id === existingId) || {}).team || CONFIG.teams[0].id;
@@ -2109,6 +2181,7 @@ function cleanStandalone(a, input, existingId) {
   const pf = String(input.personaFile || '').trim().replace(/^"|"$/g, '');
   if (pf) {
     if (/["%!^\r\n\0]/.test(pf) || pf.length > 300) throw new Error('角色設定檔路徑不合法');
+    if (a.engine === localllm.ENGINE && !path.isAbsolute(pf)) throw new Error('本地 LLM 成員沒有工作資料夾：角色設定檔請填完整路徑（例如 C:\\bahamut\\role.md）');
     const full = path.resolve(a.cwd, pf);
     security.assertAllowedDir(path.dirname(full));
     let st; try { st = fs.statSync(full); } catch { throw new Error('找不到角色設定檔：' + full); }
@@ -2787,8 +2860,7 @@ const server = http.createServer(async (req, res) => {
         try { a = cleanAgent(body, m0[1]); } catch (e) { return send(res, 400, { error: e.message, needRoot: e.needRoot }); }
         { const old = CONFIG.agents.find((x) => x.id === m0[1]) || {}; // 資料表、文件資料夾屬於成員，在自己的區塊新增／刪除；表單沒送就保留
           if (body.dataSources === undefined && (old.dataSources || []).length) a.dataSources = old.dataSources;
-          if (body.docFolders === undefined && (old.docFolders || []).length) a.docFolders = old.docFolders;
-          if (a.engine === localllm.ENGINE) { delete a.dataSources; delete a.docFolders; } }
+          if (body.docFolders === undefined && (old.docFolders || []).length) a.docFolders = old.docFolders; }
         const old = CONFIG.agents[idx];
         if (old.team && (a.standalone || a.team !== old.team || a.engine === localllm.ENGINE)) {
           const t = teamById(old.team), owned = t ? t.workflow.stages.filter((st) => st.owner === a.id) : [];
@@ -3091,6 +3163,7 @@ setTimeout(tickDocs, 5000).unref();
 const hasRefs = (agent) => !!agent && ((agent.dataSources || []).length > 0 || (agent.docFolders || []).length > 0);
 // 成員的參考資料（唯讀資料表＋文件資料夾）：附在訊息前面；查了哪些文件記進稽核紀錄
 async function refCtx(agent, text, meta = {}) {
+  if (agent && agent.engine === localllm.ENGINE) return ''; // 🖥 本地 LLM：startRun 自己查、照 token 上限附在人設後面（localRefs）
   const parts = [];
   if ((agent.dataSources || []).length && todoBook.configured()) parts.push(await todoBook.sourcesContext(agent, text));
   if ((agent.docFolders || []).length) {

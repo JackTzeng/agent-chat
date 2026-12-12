@@ -94,6 +94,27 @@ test('組 messages：從最舊的對話開始裁、從 user 開始、同角色�
   assert.throws(() => llm.buildMessages({ system: '長'.repeat(6000), user: 'x', llm: { contextLimit: 8192, max_tokens: 300 } }), (e) => e.code === 'TOO_LONG' && /超過/.test(e.message));
 });
 
+test('附加資料的預算：不超過上限、不擠掉最近 3 輪、放在 system 後面', () => {
+  const hist = [];
+  for (let i = 0; i < 10; i++) hist.push({ role: 'user', content: '問' + i + '。'.repeat(200) }, { role: 'assistant', content: '答' + i + '。'.repeat(200) });
+  assert.equal(llm.refsBudget({ system: 's', history: [], user: 'u', llm: {} }), 1500);
+  assert.equal(llm.refsBudget({ system: 's', history: [], user: 'u', llm: { refsTokens: 0 } }), 0);
+  const b = llm.refsBudget({ system: '人設', history: hist, user: 'u', llm: { contextLimit: 4096, max_tokens: 300, refsTokens: 3000 } });
+  const recent = hist.slice(-6).reduce((a, m) => a + llm.estTokens(m.content) + 4, 0);
+  assert.ok(b < 3000 && b <= 4096 - 300 - 500 - recent, String(b));
+  const refs = '【文件資料夾：world】' + '資料。'.repeat(Math.floor((b - 20) / 4.5));
+  const r = llm.buildMessages({ system: '人設', refs, history: hist, user: 'u', llm: { contextLimit: 4096, max_tokens: 300 } });
+  assert.match(r.messages[0].content, /^人設\n\n【文件資料夾：world】/);
+  assert.ok(r.messages.length - 2 >= 6, '最近 3 輪都在：' + (r.messages.length - 2));
+  // 保險：附加資料大到放不下就整個不附
+  const big = llm.buildMessages({ system: '人設', refs: '長'.repeat(9000), history: [], user: 'u', llm: {} });
+  assert.equal(big.messages[0].content, '人設'); assert.equal(big.refsDropped, true);
+  // 估錯（例如附加資料比 refsBudget 給的還長）：會擠掉最近的對話就不附，最近的對話優先
+  const over = llm.buildMessages({ system: '人設', refs: '資料。'.repeat(700), history: hist, user: 'u', llm: { contextLimit: 4096, max_tokens: 300 } });
+  assert.equal(over.refsDropped, true); assert.equal(over.messages[0].content, '人設');
+  assert.ok(over.messages.length - 2 >= 6, '最近 3 輪都在');
+});
+
 test('串流組字、context 超過、連線被拒、逾時、同一台一次只送一個', { timeout: 30000 }, async (t) => {
   const f = fakeLlama(), port = await freePort();
   await new Promise((r) => f.srv.listen(port, '127.0.0.1', r));
@@ -165,13 +186,18 @@ test('伺服器：本地 LLM 成員只對話、不收動作行、回覆交還派
   fs.writeFileSync(path.join(bin, 'claude'), MOCK_CLAUDE, { mode: 0o755 });
   if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@node "%~dp0claude" %*\r\n');
   const claudeBin = path.join(bin, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+  const worldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-world-'));
+  fs.writeFileSync(path.join(worldDir, '巴哈姆特.md'), '# 巴哈姆特\n古老的龍王，沉睡在火山深處。弱點是左翼根部的舊傷。' + '龍鱗堅硬。'.repeat(150));
+  fs.writeFileSync(path.join(worldDir, 'role.txt'), 'PFILE-MARK 艾琳的角色設定');
+  fs.writeFileSync(path.join(worldDir, '王都.md'), '# 王都\n王國的首都，城門朝東。');
+  for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(worldDir, '巴哈姆特傳說' + i + '.md'), '# 傳說' + i + '\n巴哈姆特 的傳說第 ' + i + ' 篇。' + '吟遊詩人唱道。'.repeat(120));
   const port = await freePort();
   const proc = spawn(process.execPath, ['server.js'], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'localllm-test-password', CLAUDE_BIN: claudeBin, CODEX_BIN: claudeBin, AGENTCHAT_NO_UPDATE_CHECK: '1', LOCAL_LLM_KEY: 'k-123' } });
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'localllm-test-password', DOC_ALLOWED_ROOTS: worldDir, AGENT_ALLOWED_ROOTS: worldDir, DOC_MIN_SCAN_GAP_MS: '0', CLAUDE_BIN: claudeBin, CODEX_BIN: claudeBin, AGENTCHAT_NO_UPDATE_CHECK: '1', LOCAL_LLM_KEY: 'k-123' } });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {
     if (proc.exitCode === null) { proc.kill(); await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(3000)]); }
-    f.srv.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+    f.srv.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 }); fs.rmSync(worldDir, { recursive: true, force: true });
   });
   const base = 'http://127.0.0.1:' + port;
   for (let i = 0; i < 120; i++) { try { if ((await fetch(base + '/')).status === 200) break; } catch {} await sleep(50); }
@@ -224,6 +250,32 @@ test('伺服器：本地 LLM 成員只對話、不收動作行、回覆交還派
   // 看不到檔案：不收附件
   const up = await fetch(base + '/api/upload?agent=' + id + '&name=a.png', { method: 'POST', headers: { Cookie: cookie }, body: 'x' });
   assert.equal(up.status, 400); assert.match((await up.json()).error, /看不到檔案/);
+
+  // 📚 文件資料夾：命中段落附在人設後面、算進上限、稽核記附了哪幾篇；🧹 每則開新對話只帶最近 3 輪
+  await api('/api/docs/form', 'PUT', { name: 'world', form: { path: worldDir, rules: '副檔名: md' } });
+  await api('/api/docs/world/rebuild', 'POST');
+  const cfgA = (await api('/api/config')).agents.find((a) => a.id === id);
+  await assert.rejects(api('/api/agents/' + id, 'PUT', { ...cfgA, personaFile: 'role.txt' }), /完整路徑/, '本地 LLM 的角色設定檔要完整路徑');
+  await api('/api/agents/' + id, 'PUT', { ...cfgA, docFolders: ['world'], extraDirs: [{ path: worldDir, mode: 'rw' }], modules: ['fresh', 'todo', 'brief'], personaFile: path.join(worldDir, 'role.txt'), llm: { ...cfgA.llm, refsTokens: 400 } });
+  const cfgB = (await api('/api/config')).agents.find((a) => a.id === id);
+  assert.deepEqual(cfgB.docFolders, ['world']); assert.equal(cfgB.extraDirs[0].mode, 'ro'); assert.deepEqual(cfgB.modules, ['fresh']); assert.equal(cfgB.llm.refsTokens, 400);
+  for (let i = 0; i < 5; i++) { await api('/api/chat/' + id, 'POST', { text: '閒聊 ' + i }); await idle(id); }
+  await api('/api/chat/' + id, 'POST', { text: '巴哈姆特 的弱點是什麼' });
+  await idle(id);
+  const dreq = f.seen[f.seen.length - 1];
+  assert.match(dreq.messages[0].content, /PERSONA-MARK[\s\S]*PFILE-MARK[\s\S]*【文件資料夾：world】[\s\S]*巴哈姆特\.md/);
+  assert.ok(llm.estTokens(dreq.messages[0].content.split('【文件資料夾：world】')[1]) <= 420, '附加資料不超過上限');
+  assert.ok(dreq.messages.length <= 8, '每則開新對話只帶最近 3 輪：' + dreq.messages.length);
+  assert.equal(dreq.messages[dreq.messages.length - 1].content, '巴哈姆特 的弱點是什麼', '文件不混進使用者訊息');
+  const audit = await waitFor(async () => (await api('/api/audit/' + id)).records.find((x) => x.type === 'docs'), 'docs audit');
+  assert.ok(audit.files.some((x) => /巴哈姆特\.md/.test(x)), JSON.stringify(audit)); assert.equal(audit.budget > 0, true);
+  assert.match((await texts(id)).join('\n'), /📚 附了 \d+ 篇：.*巴哈姆特\.md/);
+  // 上限 0＝不附
+  await api('/api/agents/' + id, 'PUT', { ...cfgB, llm: { ...cfgB.llm, refsTokens: 0 } });
+  await api('/api/chat/' + id, 'POST', { text: '巴哈姆特 住哪裡' });
+  await idle(id);
+  assert.doesNotMatch(f.seen[f.seen.length - 1].messages[0].content, /文件資料夾/);
+  await api('/api/agents/' + id, 'PUT', { ...cfgB, docFolders: [], extraDirs: [], modules: [], personaFile: '' });
 
   // 不能當工作流程負責人、不能交辦任務
   const wf = { name: 'x', stages: [{ id: 's1', name: '演出', owner: id, goal: 'g' }] };
