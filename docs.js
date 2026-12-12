@@ -357,6 +357,7 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
     let used = 0, dropped = 0;
     const fits = (s) => !capped || used + cost(s) + 2 <= opts.budget;
     const push = (s) => { if (!fits(s)) return false; parts.push(s); used += cost(s) + 2; return true; };
+    const tell = (s) => { parts.push(s); used += cost(s) + 2; }; // 給模型的說明（查不到、放不下、讀取失敗）一定附：很短，不附的話模型只看到空白會自己編
     for (const name of wanted) {
       const rule = ruleFor(agent, name);
       if (!relevant(name, rule, text)) continue;
@@ -365,9 +366,9 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
         + (rule.badExts ? '\n（系統讀不了 ' + rule.badExts.join('、') + ' 檔的內容，這類檔案沒有附上；被問到時請如實說明。）' : '');
       let r;
       try { r = await search(name, text, rule, opts); }
-      catch (e) { push(head + '\n（讀不到這個資料夾：' + e.message + '。請如實告訴使用者現在查不到，不要自己編內容。）'); continue; }
-      if (r.building) { push(head + '\n（系統正在第一次整理這個資料夾，還要一點時間。請告訴使用者稍等幾分鐘再問，不要自己編內容。）'); continue; }
-      if (r.error && !r.at) { push(head + '\n（讀不到這個資料夾：' + r.error + '。請如實告訴使用者現在查不到，不要自己編內容。）'); continue; }
+      catch (e) { (capped ? tell : push)((capped ? '【文件資料夾：' + name + '】' : head) + '\n（讀不到這個資料夾：' + e.message + '。請如實告訴使用者現在查不到，不要自己編內容。）'); continue; }
+      if (r.building) { (capped ? tell : push)((capped ? '【文件資料夾：' + name + '】' : head) + '\n（系統正在第一次整理這個資料夾，還要一點時間。請告訴使用者稍等幾分鐘再問，不要自己編內容。）'); continue; }
+      if (r.error && !r.at) { (capped ? tell : push)((capped ? '【文件資料夾：' + name + '】' : head) + '\n（讀不到這個資料夾：' + r.error + '。請如實告訴使用者現在查不到，不要自己編內容。）'); continue; }
       const note = r.error ? '（資料夾暫時讀不到：' + r.error + '；以下是 ' + fmtTime(r.at) + ' 的快取）\n' : '';
       if (!r.hits.length) { push(head + '\n' + note + '（沒有找到和這個問題相關的內容。請如實告訴使用者找不到，不要自己編。）'); continue; }
       const chars = rule.chars || DEFAULTS.chars;
@@ -375,7 +376,7 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
       if (!capped) { parts.push(head + '\n' + note + pieces.map((x, i) => '[' + (i + 1) + '] ' + x.s).join('\n\n')); for (const { h } of pieces) if (!files.includes(name + ':' + h.rel)) files.push(name + ':' + h.rel); continue; }
       // 有上限：開頭說明放得下才附這個資料夾，段落照分數一段一段加，放不下的跳過（後面較短的可能還放得下）
       const top = head + '\n' + note;
-      if (!fits(top)) { dropped += pieces.length; push('【文件資料夾：' + name + '】有相關段落，但這次的附加資料上限放不下。被問到細節請說這次查不到完整內容，不要自己編。'); continue; }
+      if (!fits(top)) { dropped += pieces.length; tell('【文件資料夾：' + name + '】有相關段落，但這次的附加資料上限放不下。被問到細節請說這次查不到完整內容，不要自己編。'); continue; }
       let block = top, n = 0, base = used + cost(top);
       for (const x of pieces) {
         const s = (n ? '\n\n' : '') + '[' + (n + 1) + '] ' + x.s;
@@ -384,7 +385,7 @@ function create({ dataDir, appRoot, env = process.env, log = () => {}, now = () 
         if (!files.includes(name + ':' + x.h.rel)) files.push(name + ':' + x.h.rel);
       }
       if (n) { parts.push(block); used = base + 2; }
-      else push('【文件資料夾：' + name + '】有相關段落，但這次的附加資料上限放不下。被問到細節請說這次查不到完整內容，不要自己編。');
+      else tell('【文件資料夾：' + name + '】有相關段落，但這次的附加資料上限放不下。被問到細節請說這次查不到完整內容，不要自己編。');
     }
     return { text: parts.join('\n\n'), files, dropped };
   }
