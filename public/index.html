@@ -392,7 +392,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.53.7'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.53.8'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -955,7 +955,7 @@ const MODELS = {
     ['gemini-4-argon-high', 'Gemini 4 Argon（high，需方案支援）'], ['gemini-4-argon-medium', 'Gemini 4 Argon（medium，需方案支援）'],
   ],
   codex: [
-    ['gpt-6.2-astra', 'GPT-6.2 Astra（旗艦）'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
+    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
     ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-6.1-terra', 'GPT-6.1 Terra'],
     ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna'],
     ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
