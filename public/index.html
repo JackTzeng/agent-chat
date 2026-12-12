@@ -147,13 +147,13 @@
   .agent.team-card .tc-st { margin-left: 6px; font-size: 13px; }
   .badge.team { background: #e7eefc; color: #3554a5; }
   .team-members { margin-left: 18px; border-left: 2px solid var(--line); padding-left: 4px; }
+  .team-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; } /* ⚙️ 工作流程視窗的小組切換 */
+  .team-tabs button { border-radius: 999px; padding: 4px 12px; font-size: 13px; }
+  .team-tabs button.on { background: var(--accent); color: #fff; border-color: transparent; }
   .add-to-team { font-size: 13px; padding: 6px 10px; }
   .tb-row.ov { cursor: pointer; border-radius: 8px; padding: 6px 8px; }
   .tb-row.ov:hover { background: var(--accent-soft); }
   .tb-row.ov .go { color: var(--accent); font-weight: 600; font-size: 13px; }
-  .team-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-  .team-tabs button { border-radius: 999px; padding: 4px 12px; font-size: 13px; }
-  .team-tabs button.on { background: var(--accent); color: #fff; border-color: transparent; }
   textarea:disabled, #sendBtn:disabled { opacity: .6; }
   #sendBtn:disabled { cursor: not-allowed; }
 
@@ -605,12 +605,12 @@ function renderAgents() {
         <div class="role">${t ? '📋 #' + t.id + ' ' + esc(t.title) : '📋 沒有進行中的任務'}</div>
         <div class="role ${need ? 'stall' : ''}">${t ? esc(t.statusText) + '｜' : ''}${n} 位成員</div></div>
       <span class="unread"></span></div>`; };
-  $('agents').innerHTML = agentCard(allCard, 'all') + agentCard(officeCard, 'all office-card') + '<div class="sep"></div>' +
+  $('agents').innerHTML = (TEAMS.length === 1 ? '' : agentCard(allCard, 'all')) + agentCard(officeCard, 'all office-card') + '<div class="sep"></div>' +
     groups.map((g) => teamHead(g) + '<div class="team-members">' + (g.list.length ? g.list.map((a) => agentCard(a)).join('') : `<div class="agent add-card add-to-team" data-addto="${esc(g.tm.id)}">＋ 把成員加進這組</div>`) + '</div>').join('') +
     (solo.length ? '<div class="team-h solo"><span>🧍 獨立成員</span></div>' + solo.map((a) => agentCard(a)).join('') : '') +
     '<div class="agent add-card" id="addAgent">＋ 新增成員</div>';
   $('agents').querySelectorAll('[data-teampage]').forEach((el) => (el.onclick = () => openTeamPage(el.dataset.teampage)));
-  $('agents').querySelectorAll('[data-addto]').forEach((el) => (el.onclick = () => { TEAM_SEL = el.dataset.addto; openAgentForm(null); }));
+  $('agents').querySelectorAll('[data-addto]').forEach((el) => (el.onclick = () => openAgentForm(null, el.dataset.addto)));
   document.querySelectorAll('.agent[data-id]').forEach((el) => (el.onclick = () => {
     const id = el.dataset.id;
     if (id === OFFICE) { teamPage = false; rememberTeamPage(); setOffice(true); selectAgent(ALL); }
@@ -681,7 +681,7 @@ function updateTop() {
   inp.disabled = false;
   if (current === ALL) {
     const tp = onTeamPage(), tm = tp && curTeam();
-    if (tp && RENDERED_TEAM !== TEAM_SEL) { selectAgent(ALL); return; } // 小組換了（工作流程視窗、新增／刪除小組）→ 重新載入這組的對話
+    if (!officeMode && RENDERED_KEY !== pageKey()) { selectAgent(ALL); return; } // 小組換了、小組數或成員分組變了 → 重新載入這頁的對話
     $('title').innerHTML = officeMode ? '🏢 辦公室<span class="sub">點角色可以開啟對話；工作中的成員會坐在位子上</span>'
       : tm ? esc((tm.icon || '🏢') + ' ' + tm.name) + '<span class="sub">小組任務頁：這個小組的目標、流程與對話</span>'
         : '👥 全員<span class="sub">所有成員的對話，依時間排列；任務請到左邊的小組</span>';
@@ -828,8 +828,9 @@ async function selectAgent(id) {
   if (id !== current && typeof ATTACH !== 'undefined' && ATTACH.length) { ATTACH = []; renderChips(); }
   current = id; unread.delete(id); liveBubbles.clear();
   try { localStorage.setItem('agentchat_current', id); } catch {}
-  const tp = onTeamPage(); RENDERED_TEAM = tp ? TEAM_SEL : null;
-  const ids = id === ALL ? agents.filter((a) => !tp || teamIdOf(a) === TEAM_SEL).map((a) => a.id) : [id];
+  const tp = onTeamPage();
+  const ids = id === ALL ? allPageIds() : [id];
+  if (id === ALL) RENDERED_KEY = pageKey();
   if (tp) ids.forEach((x) => unread.delete(x));
   renderAgents(); updateTop();
   const msgs = $('msgs'); msgs.innerHTML = '';
@@ -918,7 +919,7 @@ $('stopBtn').onclick = async () => {
   try {
     if (current === ALL && onTeamPage()) {
       const tm = curTeam(), busy = agents.filter((a) => a.busy && teamIdOf(a) === TEAM_SEL);
-      if (busy.length && confirm('停止「' + (tm ? tm.name : '') + '」正在工作的成員（' + busy.map((a) => a.name).join('、') + '）？')) for (const a of busy) await api('/api/stop/' + a.id, { method: 'POST' });
+      if (busy.length && confirm('停止「' + (tm ? tm.name : '') + '」正在工作的成員（' + busy.map((a) => a.name).join('、') + '）？\n任務本身不會結束；要結束任務請按任務列的「⏹ 停止任務」。')) for (const a of busy) await api('/api/stop/' + a.id, { method: 'POST' });
     } else if (current === ALL) { if (confirm('停止所有成員（包含進行中的任務）？')) await api('/api/stopall', { method: 'POST' }); }
     else await api('/api/stop/' + current, { method: 'POST' });
   } catch (e) { toast(e.message); }
@@ -1099,14 +1100,15 @@ function opts(list, labels, selected) {
   return list.map((v) => `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(labels[v] || v)}</option>`).join('');
 }
 
-async function openAgentForm(id) {
+async function openAgentForm(id, teamId) {
+  const newTeam = typeof teamId === 'string' ? teamId : TEAM_SEL; // 新成員預設的小組（小組卡的「＋ 把成員加進這組」）
   try { CFG = await api('/api/config'); } catch (e) { toast(e.message); return; }
   try { ROLES = (await api('/api/roles')).roles || []; } catch { ROLES = []; }
   let LN = null; try { LN = await api('/api/line'); } catch {} // 💚 LINE：這位成員負責一對一／群組嗎
   const editing = id ? CFG.agents.find((x) => x.id === id) : null;
   if (id && !editing) { toast('找不到這位成員'); return; }
   const a = editing || { name: '', avatar: '🤖', role: '', engine: 'claude', model: DEFAULT_MODEL.claude, effort: 'high',
-    permissionMode: 'auto', sandbox: 'workspace-write', cwd: teamCwd(TEAM_SEL) || './workspace', persona: '' };
+    permissionMode: 'auto', sandbox: 'workspace-write', cwd: teamCwd(newTeam) || './workspace', persona: '' };
   const others = CFG.agents.filter((x) => x.id !== id);
   const unrestricted = !Array.isArray(a.canHandoffTo);
   const live = agentOf(id);
@@ -1180,7 +1182,7 @@ async function openAgentForm(id) {
       </div>
       <div class="field full">
         <label>工作資料夾</label>
-        <input id="f_cwd" value="${esc(a.cwd || teamCwd(a.team || TEAM_SEL) || './workspace')}" placeholder="./workspace 或 C:/Users/你/專案">
+        <input id="f_cwd" value="${esc(a.cwd || teamCwd(a.team || newTeam) || './workspace')}" placeholder="./workspace 或 C:/Users/你/專案">
         <span class="help">同一小組的成員用同一個資料夾才能交接檔案（預設是小組的資料夾）；不同小組請分開。換資料夾後會開新的對話</span>
         ${editing && CFG.safeRoot && inAppDir(a.cwd || './workspace') ? `<div class="sk-row" style="margin-top:6px"><button type="button" id="f_movesafe">📦 一鍵搬到安全資料夾</button><span class="help">搬到 <code>${esc(CFG.safeRoot)}</code> 底下（程式資料夾外面，不跟存密鑰的設定檔放一起；會對外的成員建議搬）。原本的檔案會複製過去，舊資料夾保留。</span></div>` : ''}
       </div>
@@ -1193,7 +1195,7 @@ async function openAgentForm(id) {
       </div>
       <div class="field full team-only">
         <label>小組</label>
-        <select id="f_team">${(CFG.teams || []).map((tm) => `<option value="${esc(tm.id)}" ${tm.id === (a.team || TEAM_SEL) ? 'selected' : ''}>${esc((tm.icon || '') + ' ' + tm.name)}</option>`).join('')}</select>
+        <select id="f_team">${(CFG.teams || []).map((tm) => `<option value="${esc(tm.id)}" ${tm.id === (a.team || newTeam) ? 'selected' : ''}>${esc((tm.icon || '') + ' ' + tm.name)}</option>`).join('')}</select>
         <span class="help">成員只和同一小組的人交接、輪流；不同小組的任務可以同時進行</span>
       </div>
       <div class="field full team-only">
@@ -1697,7 +1699,7 @@ async function openTeamForm(teamId) {
   $('tm_new').onclick = openNewTeam;
   if ($('tm_del')) $('tm_del').onclick = async () => {
     if (!confirm('刪除小組「' + team.name + '」？（小組裡不能還有成員或進行中的任務）')) return;
-    try { await api('/api/teams/' + team.id, { method: 'DELETE' }); TEAM_SEL = null; await loadWorkflow(); closeModal(); renderAgents(); updateTop(); toast('已刪除小組'); }
+    try { await api('/api/teams/' + team.id, { method: 'DELETE' }); if (team.id === TEAM_SEL) TEAM_SEL = null; await loadWorkflow(); rememberTeamPage(); closeModal(); renderAgents(); updateTop(); toast('已刪除小組'); }
     catch (e) { toast(e.message); }
   };
   $('t_save').onclick = async () => {
@@ -1729,9 +1731,12 @@ async function loadTasks() {
 }
 // 小組：TEAM_SEL 是目前的小組（任務列、送出、工作流程都以它為準）
 // v3.55：每個小組有自己的「小組任務頁」＝ current === ALL 且 teamPage；👥 全員頁（teamPage = false）只看對話＋各小組任務總覽
-let TEAMS = [], TEAM_SEL = null, teamPage = false, RENDERED_TEAM = null;
+let TEAMS = [], TEAM_SEL = null, teamPage = false, RENDERED_KEY = null;
 try { teamPage = localStorage.getItem('agentchat_team_page') === '1'; TEAM_SEL = localStorage.getItem('agentchat_team') || null; } catch {}
 const onTeamPage = () => current === ALL && !officeMode && (teamPage || TEAMS.length === 1);
+// 全員／小組頁要載入哪些成員的對話；pageKey 變了（換組、小組數、成員換組）就重新載入
+const allPageIds = () => agents.filter((a) => !onTeamPage() || teamIdOf(a) === TEAM_SEL).map((a) => a.id);
+const pageKey = () => (onTeamPage() ? 'team:' + TEAM_SEL : 'all') + '|' + allPageIds().join(',');
 // 成員屬於哪個小組：沒有分組（或小組已刪除）的算第一組，和左側列表一致
 const teamIdOf = (a) => !a || a.standalone ? null : TEAMS.some((t) => t.id === a.team) ? a.team : (TEAMS[0] && TEAMS[0].id) || a.team || null;
 function openTeamPage(id) {
@@ -1775,11 +1780,10 @@ function renderTaskbar() {
     return;
   }
   const tm = curTeam();
-  const tabs = '';
   const tools = `${hnBtn}<button id="tbHistory">📜 任務紀錄</button><button id="tbFlow">⚙️ 工作流程</button><button id="tbTg">📱 Telegram</button>`;
   if (!t) {
     const last = TASKS && TASKS.tasks && TASKS.tasks[0];
-    el.innerHTML = tabs + `<div class="tb-row"><span class="tb-title">📋 目前沒有進行中的任務</span>
+    el.innerHTML = `<div class="tb-row"><span class="tb-title">📋 目前沒有進行中的任務</span>
       <span class="tb-hint">${stages.length && stages[0].owner ? '在下方輸入目標就會交給 ' + esc(tm ? tm.name : '') + ' 開始' : '請先按「⚙️ 工作流程」定義這個小組的流程'}${last ? '｜最近：#' + last.id + ' ' + esc(last.title) + '（' + esc(last.statusText) + '）' : ''}</span>
       <span class="spacer"></span>${tools}</div>`;
   } else {
@@ -1808,7 +1812,7 @@ function renderTaskbar() {
       card = `<div class="tb-card"><b>${t.status === 'error' ? '⚠️ 執行出錯，任務暫停' : '⏳ ' + esc(who ? label(who) : '成員') + ' 在等你回覆'}</b>
         <div class="tb-hint">${esc(t.note || '在下方輸入框回覆，任務就會繼續；或停止任務。')}</div></div>`;
     }
-    el.innerHTML = tabs + `<div class="tb-row"><span class="tb-title">📋 任務 #${t.id}：${esc(t.title)}</span>
+    el.innerHTML = `<div class="tb-row"><span class="tb-title">📋 任務 #${t.id}：${esc(t.title)}</span>
       <span class="tb-badge ${t.status}">${STATUS_ICON[t.status] || ''} ${esc(t.statusText)}</span><span class="tb-hint">交接 ${t.turns} 次｜完成標準：${(t.criteria || []).length ? t.criteria.length + ' 項' : '尚未定義'}</span>
       <span class="spacer"></span><button class="danger" id="tbStop">⏹ 停止任務</button>${tools}</div>
       <div class="pipe">${pipe}</div>${card}`;
@@ -2337,7 +2341,7 @@ if (window.Office) {
     esc, open: (id) => selectAgent(id),
   });
 }
-$('officeBtn').onclick = () => { setOffice(!officeMode); if (officeMode) { teamPage = false; rememberTeamPage(); } renderAgents(); updateTop(); if (!officeMode) selectAgent(ALL); };
+$('officeBtn').onclick = () => { setOffice(!officeMode); renderAgents(); updateTop(); if (!officeMode) selectAgent(ALL); }; // 從小組頁進辦公室，按「💬 對話」回到原本的小組頁
 let lastActiveTasks = [];
 
 // ---- 即時事件 ----
