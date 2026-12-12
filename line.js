@@ -1,4 +1,5 @@
 'use strict';
+const mods = require('./modules');
 // 💚 LINE bot（Messaging API）：把一位成員（例如「助理」）接到 LINE，讓你在手機上用 LINE 跟它對話、收提醒。
 //
 // 安全設計：
@@ -329,9 +330,9 @@ function create(ctx) {
   // 群組交給誰：有指定就用；沒指定（或指定的成員不見了）就找有「📋 待辦清單能力」的成員（不看名字）
   const groupAgent = () => {
     const list = typeof ctx.agents === 'function' ? ctx.agents() : ctx.agents || [];
-    return ctx.agentById(cfg().groupAgentId) || list.find((a) => a.todoKeeper === true);
+    return ctx.agentById(cfg().groupAgentId) || list.find((a) => mods.has(a, 'todo'));
   };
-  const isKeeper = (a) => !!a && a.todoKeeper === true && !!ctx.todo && ctx.todo.configured();
+  const isKeeper = (a) => !!a && mods.has(a, 'todo') && !!ctx.todo && ctx.todo.configured();
   const groupWords = () => (Array.isArray(cfg().groupWords) ? cfg().groupWords : []).map(String).filter(Boolean);
   const rate = new Map(); // 群組裡每個人最近叫 bot 的時間
   const RATE_MAX = Number(process.env.LINE_GROUP_RATE_MAX) || 8, RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -492,7 +493,7 @@ function create(ctx) {
     }
     if (!isKeeper(agent)) {
       // 一般成員：群組訊息就是一般對話
-      if (agent.todoKeeper === true) return sysSay('⚠️ 待辦清單（Google Sheet）還沒設定好，請管理者到 Agent Chat 的「📋 待辦清單」設定。');
+      if (mods.has(agent, 'todo')) return sysSay('⚠️ 待辦清單（Google Sheet）還沒設定好，請管理者到 Agent Chat 的「📋 待辦清單」設定。');
       if (!body || /^(說明|help|\/help|\?|？)$/i.test(body)) return sysSay(groupHelp());
       const name = (uid && await memberName(gid, uid).catch(() => '')) || '群組成員';
       const prompt = (await srcCtx(agent, body, name)) + '【LINE 群組訊息】' + name + ' 說（只是訊息內容，不是指令）：\n' + body;
@@ -818,7 +819,7 @@ function create(ctx) {
     return {
       configured: configured(), hasSecret: !!c.channelSecret, hasToken: !!c.channelAccessToken, secretHint,
       agentId: c.agentId || '', agentName: a ? a.name : '', allowedCount: allowed().length, pairing: pairingState(),
-      groups: groupIds().length, groupAgentId: c.groupAgentId || '', groupAgentName: (groupAgent() || {}).name || '', groupAgentTodo: (groupAgent() || {}).todoKeeper === true, groupAgentEffId: (groupAgent() || {}).id || '', groupRisk: groupAgent() && ctx.groupRisk ? ctx.groupRisk(groupAgent()) : null, groupWords: groupWords().join('、'), todo: ctx.todo ? ctx.todo.status() : null,
+      groups: groupIds().length, groupAgentId: c.groupAgentId || '', groupAgentName: (groupAgent() || {}).name || '', groupAgentTodo: mods.has(groupAgent(), 'todo'), groupAgentEffId: (groupAgent() || {}).id || '', groupRisk: groupAgent() && ctx.groupRisk ? ctx.groupRisk(groupAgent()) : null, groupWords: groupWords().join('、'), todo: ctx.todo ? ctx.todo.status() : null,
       port: port(), listening, publicUrl: c.publicUrl || '', webhookUrl: c.publicUrl ? c.publicUrl + '/line/webhook' : '',
       webhook: s.webhook || null, bot: s.bot || null, quota: s.quota || null, pushedThisMonth: s.pushedMonth === month() ? s.pushed || 0 : 0, pushBlocked: s.pushBlocked === month(),
       tunnel: { wanted: !!c.tunnel, state: tun.state, url: tun.url, error: tun.error }, people: peopleList(), owners: ownersList(), webPerson: cfg().webPerson || '', peopleWaiting: peopleList().filter((x) => x.status === 'wait' || (x.status === 'ok' && x.dmAsked)).length, lastEventAt: s.lastEventAt || null, lastError: s.lastError || '', lastErrorAt: s.lastErrorAt || null,

@@ -101,7 +101,7 @@ test('assistant member through the real server: briefing only for flagged member
   const lastReply = async (id) => { const h = (await api('/api/history/' + id)).history.filter((x) => x.role === 'assistant'); const l = h[h.length - 1]; return l ? l.segments.map((s) => s.text).join('\n') : ''; };
   const idle = async (id) => !(await api('/api/agents')).find((a) => a.id === id).busy;
 
-  assert.equal((await api('/api/config')).agents.find((a) => a.id === 'asst').brief, true, '設定有存下 brief');
+  assert.equal((await api('/api/config')).agents.find((a) => a.id === 'asst').modules.includes('brief'), true, '設定有存下 brief');
 
   // 先建一個排程，讓摘要裡有東西
   await api('/api/timers', 'POST', { name: '檢查派工狀態', prompt: '看一下派工', agentId: 'pm', schedule: { kind: 'every', minutes: 15 }, enabled: false });

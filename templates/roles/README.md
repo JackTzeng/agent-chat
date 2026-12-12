@@ -24,8 +24,7 @@ tgPrefix: /記帳
 tools: Bash,Read
 allow: Bash(ledger/ledger.cmd *)   ← 可以寫很多行，每行一條
 env: LEDGER_SHEET_ID=
-brief: true                     ← 📋 每輪附上現況摘要
-todoKeeper: true                ← 📋 待辦清單能力（Google Sheet）
+modules: brief, todo            ← 🧩 模組：brief 現況摘要、fresh 每則開新對話、skillReview Skill 審查員、todo 待辦清單（部門助理專用）
 toast: 套用後顯示的提示
 ---
 這裡以下是人設，{name} 會換成成員名稱。

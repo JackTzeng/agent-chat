@@ -183,6 +183,18 @@
   .opt { display: flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer; }
   .tpl { display: flex; flex-wrap: wrap; gap: 6px; }
   .tpl button { font-size: 12px; padding: 3px 10px; border-radius: 20px; }
+  .fsec { display: block; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+  .fsec > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+  .fsec > summary .help { font-weight: 400; margin-left: 6px; }
+  .fsec[open] > summary { margin-bottom: 8px; }
+  .fsec input:not([type=checkbox]), .fsec textarea { display: block; width: 100%; box-sizing: border-box; }
+  .fsec textarea { min-height: 60px; }
+  .modcard { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 0 0 6px; display: flex; flex-direction: column; gap: 4px; }
+  [id^=f_modbody_] > input, [id^=f_modbody_] > textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
+  [id^=f_modbody_] > textarea { min-height: 60px; }
+  .modhead { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .modhead button { font-size: 12px; padding: 2px 8px; }
+  .modtag { font-size: 11px; padding: 1px 8px; border-radius: 20px; border: 1px solid #e2a72e; color: #b07a10; background: #fff6e0; }
   .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 18px; flex-wrap: wrap; }
   .modal-actions .spacer { flex: 1; }
   @media (max-width: 760px) { .fgrid { grid-template-columns: 1fr; } .agent .gear { opacity: .7; } }
@@ -392,7 +404,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.53.8'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.54.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -988,6 +1000,26 @@ const SANDBOX_LABEL = {
 };
 let CFG = null;
 let ROLES = [];
+// 🧩 成員模組：不是每位成員都用得到的能力，需要才加（沒加的不出現在設定頁）。
+// 後端模組（modules.js，存在 agent.modules）由 /api/config 的 options.modules 提供；下面是還沒搬到後端的（各自存原本的欄位）。
+// on(a)＝這位成員目前有沒有開；bot＝某種 bot 專用（不出現在「加入模組」選單，只能由職務範本或成員 .md 設定檔開啟）；standalone＝只限獨立成員；keep(a)＝還有內容時不能直接移除
+const LOCAL_MODULES = [
+  { k: 'data', icon: '📊', name: '資料表、文件資料夾、工具', input: 'f_mod_data', first: true, on: (a) => (a.dataSources || []).length > 0 || (a.docFolders || []).length > 0,
+    desc: '別人的 Google 試算表／Excel、本機文件資料夾（依問題附段落）、可以申請執行的本機工具。都只屬於這位成員。' },
+  { k: 'maint', icon: '🔧', name: '維運（照顧其他成員）', input: 'f_mod_maint', on: (a) => (a.maintains || []).length > 0,
+    desc: '勾選它負責照顧的成員：系統會附上那些成員的設定檔、錯誤回報、最近紀錄；它想改設定檔只能提出修改提案，<b>一定要你核准</b>才寫入。' },
+  { k: 'after', icon: '⚙️', name: '每輪結束後執行（沙箱外）', input: 'f_mod_after', on: (a) => !!(a.afterTurn && a.afterTurn.command), standalone: true,
+    desc: '成員每一輪結束後，由 Agent Chat 在沙箱外執行指定的指令（例如把資料同步到雲端）。只限獨立成員。' },
+  { k: 'pfile', icon: '📄', name: '角色設定檔（工作資料夾裡的 .md）', input: 'f_mod_pfile', on: (a) => !!a.personaFile, standalone: true,
+    desc: '每一輪重新讀取工作資料夾裡的一份人設檔，改檔案下一句就生效。只限獨立成員（例如記帳員）。' },
+  { k: 'env', icon: '🔑', name: '成員專屬環境變數', input: 'f_mod_env', on: (a) => Object.keys(a.env || {}).length > 0,
+    desc: '只有這位成員看得到；不能覆蓋 PATH、金鑰之類的系統或敏感變數（也確保不會改走付費 API）。' },
+];
+function memberModules() {
+  const srv = ((CFG && CFG.options && CFG.options.modules) || []).map((m) => ({ k: m.key, icon: m.icon, name: m.name, desc: m.desc, bot: m.bot, standalone: m.standalone, server: true,
+    input: 'f_mod_' + m.key, on: (a) => (a.modules || []).includes(m.key) }));
+  return [...LOCAL_MODULES.filter((m) => m.first), ...srv.filter((m) => !m.bot), ...LOCAL_MODULES.filter((m) => !m.first), ...srv.filter((m) => m.bot)];
+}
 // 工作資料夾在不在 Agent Chat 程式資料夾裡（相對路徑一律算在裡面）
 const inAppDir = (d) => { d = String(d || '').replace(/\\/g, '/'); const root = String((CFG && CFG.appRoot) || '').replace(/\\/g, '/').replace(/\/$/, ''); return !/^([a-zA-Z]:)?\//.test(d) || (!!root && (d.toLowerCase() === root.toLowerCase() || d.toLowerCase().startsWith(root.toLowerCase() + '/'))); };
 async function moveSafe(id) {
@@ -1043,6 +1075,7 @@ async function openAgentForm(id) {
   const unrestricted = !Array.isArray(a.canHandoffTo);
   const live = agentOf(id);
 
+  const MODULES = memberModules();
   openModal(`
     <h2>${editing ? '⚙️ 編輯成員' : '＋ 新增成員'}</h2>
     <p class="lead">${editing ? '模型、強度、權限下一句就生效；名稱、職責、人設要「開新對話」才會生效。' : '新成員會出現在左邊。其他成員要開新對話後，才會知道有這位新同事。'}</p>
@@ -1103,79 +1136,11 @@ async function openAgentForm(id) {
         <div class="tpl" style="margin-top:6px">${ROLES.map((t, i) => t.kind === 'team' ? '' : `<button type="button" data-tpl="${i}" title="${esc(t.file)}">${esc(t.button)}</button>`).join('')}</div>
         <span class="help">範本來自 <code>templates/roles</code> 的 .md 檔；想自訂就把 .md 複製到 <code>data/roles</code> 再修改（同檔名會取代內建的，更新程式也不會被蓋掉）。</span>
       </div>
-      <div class="field full sa-only">
-        <label>角色設定檔（相對於工作資料夾，每一輪重新讀取）</label>
-        <input id="f_pfile" value="${esc(a.personaFile || '')}" placeholder="例如 ledger/agent/記帳員.md">
-      </div>
       <div class="field full">
         <label>📡 通訊管道</label>
         <div class="help" id="f_chsum">${esc(channelSummary(a, LN))}</div>
         ${editing ? '<div class="sk-row" style="margin-top:4px"><button type="button" id="f_ch_open">📡 設定這位成員的 Telegram／LINE</button><span class="help">在新的小視窗設定，這裡還沒存的內容不會不見。所有成員的管道在左下「📡 通訊管道」一起看。</span></div>' : '<span class="help">新增成員後，再到「📡 通訊管道」設定 Telegram、LINE。</span>'}
         <input type="hidden" id="f_tgprefix" value="${esc((a.telegram || {}).prefix || '')}">
-      </div>
-      <div class="field full sa-only">
-        <label>⚙️ 每輪結束後執行（沙箱外，選填）</label>
-        <div class="sk-row"><input id="f_at_cmd" value="${esc((a.afterTurn || {}).command || '')}" placeholder="指令（工作資料夾裡的相對路徑），例如 ledger/ledger.cmd" style="flex:2;min-width:200px">
-          <input id="f_at_args" value="${esc(((a.afterTurn || {}).args || []).join(' '))}" placeholder="參數，例如 sync" style="flex:1;min-width:100px"></div>
-        <div class="sk-row" style="margin-top:6px"><input id="f_at_if" value="${esc((a.afterTurn || {}).ifChanged || '')}" placeholder="只有這個檔案有變動才執行（選填），例如 ledger/data/ledger.db" style="flex:2;min-width:200px">
-          <input id="f_at_to" type="number" min="5" max="600" value="${esc(String((a.afterTurn || {}).timeoutSec || 60))}" title="逾時秒數" style="width:80px"><span class="help">秒</span></div>
-        <input id="f_at_pin" value="${esc(((a.afterTurn || {}).pin || []).join(', '))}" placeholder="🔒 鎖定範圍（選填，預設＝指令所在資料夾的程式檔）" style="margin-top:6px">
-        ${a.afterTurn ? `<div class="sk-row" style="margin-top:6px"><span class="help" id="f_at_status">讀取狀態中…</span><button type="button" id="f_at_approve">🔒 重新核准</button><button type="button" id="f_at_run">▶️ 現在執行一次</button></div>` : ''}
-        <span class="help">成員每一輪結束後，由 Agent Chat 在<b>沙箱外</b>執行這個指令（例如沙箱不能連網時，用來把資料同步到雲端）。指令與參數只能在這裡設定，模型的輸出不會變成指令；結果記在稽核紀錄，不會傳回給成員、也不會傳到 Telegram／LINE。<br>🔒 <b>鎖定檔案</b>：儲存時記下指令與同資料夾程式檔的指紋；之後只要有任何一個被改過（例如成員改了程式），就<b>不會執行</b>，等你確認後按「重新核准」。.venv、data、backups 這些資料夾不在鎖定範圍內。</span>
-      </div>
-      <div class="field full">
-        <label>成員專屬環境變數（名稱=值，一行一個，選填）</label>
-        <textarea id="f_env" rows="2" placeholder="例如：LEDGER_SHEET_ID=1hPF…">${esc(Object.entries(a.env || {}).map(([k, v]) => k + '=' + v).join('\n'))}</textarea>
-        <span class="help">只有這位成員看得到；不能覆蓋 PATH、金鑰之類的系統或敏感變數（也確保不會改走付費 API）。</span>
-      </div>
-      <div class="field full cl-only">
-        <label>Claude 工具限制（最小權限，選填）</label>
-        <input id="f_tools" value="${esc(a.tools || '')}" placeholder="只開放這些工具，例如 Bash,Read（留空 = 不限制）">
-        <textarea id="f_allow" rows="2" placeholder="允許的規則，一行一個，例如：&#10;Bash(ledger/ledger.cmd *)" style="margin-top:6px">${esc((a.allowedTools || []).join('\n'))}</textarea>
-        <textarea id="f_deny" rows="2" placeholder="禁止的規則，一行一個，例如：&#10;Bash(rm *)" style="margin-top:6px">${esc((a.disallowedTools || []).join('\n'))}</textarea>
-        <span class="help">搭配權限「default」：不在允許清單的指令會直接被拒絕。這是 Claude Code 本身強制的，不是只靠提示詞。</span>
-      </div>
-      <div class="field full team-only">
-        <label>小組</label>
-        <select id="f_team">${(CFG.teams || []).map((tm) => `<option value="${esc(tm.id)}" ${tm.id === (a.team || TEAM_SEL) ? 'selected' : ''}>${esc((tm.icon || '') + ' ' + tm.name)}</option>`).join('')}</select>
-        <span class="help">成員只和同一小組的人交接、輪流；不同小組的任務可以同時進行</span>
-      </div>
-      <div class="field full team-only">
-        <label class="opt"><input type="checkbox" id="f_turns" ${a.takeTurns ? 'checked' : ''}> 🔁 和團隊輪流工作</label>
-        <span class="help">勾選的成員之間，同一時間只有一位在動手，其他的排隊（適合 PM / Coder / QA 這種會改同一批檔案的團隊）。不勾就不受限制，隨時都能和任何人同時工作。</span>
-      </div>
-      <div class="field full team-only">
-        <label class="opt"><input type="checkbox" id="f_urgent" ${(a.canInterrupt !== undefined ? a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || '')) ? 'checked' : ''}> ⚡ 可以緊急插話同事</label>
-        <span class="help">派工訊息寫「【緊急】」時，會立刻中斷正在工作的同事，先處理這件事，再回頭做原本的工作。預設只有角色寫了 PM 的成員有；同一位同事冷卻時間內只能被插話一次（在「⚙️ 工作流程」設定）。</span>
-      </div>
-      <div class="field full">
-        <label>📋 附給它的資料（系統每輪先準備好）</label>
-        <label class="opt"><input type="checkbox" id="f_brief" ${a.brief ? 'checked' : ''}> 📋 每輪附上現況摘要（現在時間、排程、進行中的任務、等你處理的事）</label>
-        <span class="help">系統產生的唯讀資料，讓成員知道「現在幾點、有哪些排程、有沒有異常」。適合助理（個人秘書）這種要幫你看排程與行程的成員；每輪多約 300～800 字。</span>
-        <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_fresh" ${a.freshEachTurn ? 'checked' : ''}> 🧹 每則訊息開新對話（只帶最近 3 則對話的摘要）</label>
-        <span class="help">省 AI 額度：一般對話每一輪都會把前面的內容整段重送一次，附了清單、資料表的成員會越聊越貴。勾了之後每則都從頭開始，系統只附最近 3 則對話讓它接得上話（例如補問期限後回「下週一」）。適合 LINE 群組、待辦管家、查表這種一問一答的成員；要長時間連續工作的成員不要勾。</span>
-        <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_todokeeper" ${a.todoKeeper ? 'checked' : ''}> 📋 待辦清單能力（把 Google Sheet 的待辦清單附給它，寫入由系統代做）</label>
-        <span class="help">它看不到檔案、不能執行指令：每次對話，系統會先讀最新的待辦清單附在訊息裡；它只負責聽懂並寫出動作行，由 Agent Chat 檢查權限後寫進 Sheet。沒勾的成員就是一般對話（在 LINE 群組裡也是）。需要先在「📋 待辦清單」連上 Google Sheet。</span>
-        <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_skillrev" ${a.skillReviewer ? 'checked' : ''}> 🛡 Skill 審查員（含會自動執行指令的 Skill 下載後交給它審查）</label>
-        <span class="help">只有<b>唯讀</b>的成員（不能改檔、不能執行指令）判定才算數。它判定「通過」就放行，但還是要你按「核准安裝」；它也可能被 Skill 內容騙，所以紅燈的 Skill 你最好自己也看一下。</span>
-        <label style="margin-top:10px;display:block">📊 這位成員的資料表</label>
-        <div id="f_srclist" class="tpl"></div>
-        <div class="sk-row"><button type="button" id="f_src_add">＋ 新增資料表</button><span class="help">別人的 Google 試算表或雲端硬碟上的 Excel 檔，只讀不改。<b>只屬於這位成員</b>：怎麼讀、怎麼判斷都寫在表格自己的設定裡，只在問題符合「附上時機」時附給它。</span></div>
-        <label style="margin-top:10px;display:block">📚 這位成員的文件資料夾</label>
-        <div id="f_doclist" class="tpl"></div>
-        <div class="sk-row"><button type="button" id="f_doc_add">＋ 新增文件資料夾</button><span class="help">Agent Chat 用你的帳號唯讀讀資料夾裡的文件，依問題附相關段落給它。資料夾要先加在下面的「額外可以存取的資料夾」（唯讀即可）。</span></div>
-        <label style="margin-top:10px;display:block">🧩 這位成員的工具</label>
-        <div id="f_toollist" class="tpl"></div>
-        <div class="sk-row"><button type="button" id="f_tool_add">＋ 新增工具</button><span class="help">讓它申請執行本機工具（例如影片轉逐字稿），你核准後在背景跑、跑完通知它；適合一輪對話等不了的長時間工作。</span></div>
-      </div>
-      <div class="field full">
-        <label>🔧 維運：它負責照顧哪些成員（選填）</label>
-        <div class="tpl" id="f_maint">${others.length ? others.map((o) => `<label class="opt" style="margin-right:10px"><input type="checkbox" value="${esc(o.id)}" ${(a.maintains || []).includes(o.id) ? 'checked' : ''}> ${esc(o.name)}</label>`).join('') : '<span class="help">（還沒有其他成員）</span>'}</div>
-        <span class="help">勾了之後，每次你找它，系統會附上那些成員的設定檔、錯誤回報、最近紀錄；它想改設定檔只能「提出修改提案」，<b>一定要你核准</b>（網頁「📝 待核准修改」或 Telegram <code>/md 編號 ok</code>）系統才寫入。它不需要、也拿不到 Agent Chat 資料夾與密鑰的存取權。適合「維修工程師」這種成員（有範本可以套用）。</span>
-      </div>
-      <div class="field full claude-only">
-        <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_rtk" ${a.rtk ? 'checked' : ''}> 🗜 壓縮指令輸出（rtk，只限 Claude 成員）</label>
-        <span class="help" id="f_rtkhelp">成員在 Bash 執行的 git、測試、建置等指令，輸出會先經過 rtk 精簡再交給它，省 token、對話也不會被長長的紀錄撐大。要先在這台電腦裝 rtk（PowerShell：<code>winget install rtk-ai.rtk</code>）。只影響勾選的成員，不會改你自己的 Claude Code 設定；rtk 不能替成員核准指令，權限照原本的設定。獨立成員和有「限制工具」的成員不會使用。</span>
       </div>
       <div class="field full">
         <label>工作資料夾</label>
@@ -1191,6 +1156,19 @@ async function openAgentForm(id) {
           「唯讀」對 Codex 是沙箱強制擋下寫入；對 Claude 是明確規則要求不可修改。重要的原始資料建議只給唯讀，或先複製一份再給可讀寫。</span>
       </div>
       <div class="field full team-only">
+        <label>小組</label>
+        <select id="f_team">${(CFG.teams || []).map((tm) => `<option value="${esc(tm.id)}" ${tm.id === (a.team || TEAM_SEL) ? 'selected' : ''}>${esc((tm.icon || '') + ' ' + tm.name)}</option>`).join('')}</select>
+        <span class="help">成員只和同一小組的人交接、輪流；不同小組的任務可以同時進行</span>
+      </div>
+      <div class="field full team-only">
+        <label class="opt"><input type="checkbox" id="f_turns" ${a.takeTurns ? 'checked' : ''}> 🔁 和團隊輪流工作</label>
+        <span class="help">勾選的成員之間，同一時間只有一位在動手，其他的排隊（適合 PM / Coder / QA 這種會改同一批檔案的團隊）。不勾就不受限制，隨時都能和任何人同時工作。</span>
+      </div>
+      <div class="field full team-only">
+        <label class="opt"><input type="checkbox" id="f_urgent" ${(a.canInterrupt !== undefined ? a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || '')) ? 'checked' : ''}> ⚡ 可以緊急插話同事</label>
+        <span class="help">派工訊息寫「【緊急】」時，會立刻中斷正在工作的同事，先處理這件事，再回頭做原本的工作。預設只有角色寫了 PM 的成員有；同一位同事冷卻時間內只能被插話一次（在「⚙️ 工作流程」設定）。</span>
+      </div>
+      <div class="field full team-only">
         <label>可以把工作交給誰</label>
         <label class="opt"><input type="checkbox" id="f_unres" ${unrestricted ? 'checked' : ''}> 不限制（可以交給所有同事）</label>
         <div class="checks ${unrestricted ? 'disabled' : ''}" id="f_handoff">
@@ -1203,6 +1181,50 @@ async function openAgentForm(id) {
           : `<div class="help" style="margin:0 0 6px"><button type="button" id="f_md_on">📄 把行為設定集中到一份 .md</button> 人設、職責、唯讀資料表、勾選項目改用一份文字檔管理（記事本就能改，存檔幾秒內生效，不用更新 Agent Chat）。</div>`) : ''}
         <textarea id="f_persona" rows="7" placeholder="例如：你叫小安，是 QA。依 PLAN.md 的驗收標準實際測試，不通過就退回工程師……">${esc(a.persona || '')}</textarea>
       </div>
+      <div class="field full">
+        <label>🧩 模組（需要才加，沒加的不會出現）</label>
+        <div id="f_mods">
+          ${MODULES.map((m) => `<div class="modcard" data-mod="${m.k}"><div class="modhead"><b>${m.icon} ${esc(m.name)}</b>${m.bot ? '<span class="modtag">' + esc(m.bot) + '</span>' : ''}<span class="spacer"></span><button type="button" data-modrm="${m.k}" title="從這位成員移除">✕ 移除</button></div><span class="help">${m.desc}</span></div>`).join('')}
+          <span class="help" id="f_mods_empty">（目前沒有加入任何模組，這位成員就是一般對話）</span>
+        </div>
+        <div id="f_modbody_maint">
+          <div class="tpl" id="f_maint">${others.length ? others.map((o) => `<label class="opt" style="margin-right:10px"><input type="checkbox" value="${esc(o.id)}" ${(a.maintains || []).includes(o.id) ? 'checked' : ''}> ${esc(o.name)}</label>`).join('') : '<span class="help">（還沒有其他成員）</span>'}</div>
+        </div>
+        <div id="f_modbody_after">
+            <div class="sk-row"><input id="f_at_cmd" value="${esc((a.afterTurn || {}).command || '')}" placeholder="指令（工作資料夾裡的相對路徑），例如 ledger/ledger.cmd" style="flex:2;min-width:200px">
+              <input id="f_at_args" value="${esc(((a.afterTurn || {}).args || []).join(' '))}" placeholder="參數，例如 sync" style="flex:1;min-width:100px"></div>
+            <div class="sk-row" style="margin-top:6px"><input id="f_at_if" value="${esc((a.afterTurn || {}).ifChanged || '')}" placeholder="只有這個檔案有變動才執行（選填），例如 ledger/data/ledger.db" style="flex:2;min-width:200px">
+              <input id="f_at_to" type="number" min="5" max="600" value="${esc(String((a.afterTurn || {}).timeoutSec || 60))}" title="逾時秒數" style="width:80px"><span class="help">秒</span></div>
+            <input id="f_at_pin" value="${esc(((a.afterTurn || {}).pin || []).join(', '))}" placeholder="🔒 鎖定範圍（選填，預設＝指令所在資料夾的程式檔）" style="margin-top:6px">
+            ${a.afterTurn ? `<div class="sk-row" style="margin-top:6px"><span class="help" id="f_at_status">讀取狀態中…</span><button type="button" id="f_at_approve">🔒 重新核准</button><button type="button" id="f_at_run">▶️ 現在執行一次</button></div>` : ''}
+            <span class="help">成員每一輪結束後，由 Agent Chat 在<b>沙箱外</b>執行這個指令（例如沙箱不能連網時，用來把資料同步到雲端）。指令與參數只能在這裡設定，模型的輸出不會變成指令；結果記在稽核紀錄，不會傳回給成員、也不會傳到 Telegram／LINE。<br>🔒 <b>鎖定檔案</b>：儲存時記下指令與同資料夾程式檔的指紋；之後只要有任何一個被改過（例如成員改了程式），就<b>不會執行</b>，等你確認後按「重新核准」。.venv、data、backups 這些資料夾不在鎖定範圍內。</span>
+        </div>
+        <div id="f_modbody_data">
+            <label style="margin-top:4px;display:block">📊 這位成員的資料表</label>
+            <div id="f_srclist" class="tpl"></div>
+            <div class="sk-row"><button type="button" id="f_src_add">＋ 新增資料表</button><span class="help">別人的 Google 試算表或雲端硬碟上的 Excel 檔，只讀不改。<b>只屬於這位成員</b>：怎麼讀、怎麼判斷都寫在表格自己的設定裡，只在問題符合「附上時機」時附給它。</span></div>
+            <label style="margin-top:10px;display:block">📚 這位成員的文件資料夾</label>
+            <div id="f_doclist" class="tpl"></div>
+            <div class="sk-row"><button type="button" id="f_doc_add">＋ 新增文件資料夾</button><span class="help">Agent Chat 用你的帳號唯讀讀資料夾裡的文件，依問題附相關段落給它。資料夾要先加在上面的「額外可以存取的資料夾」（唯讀即可）。</span></div>
+            <label style="margin-top:10px;display:block">🧩 這位成員的工具</label>
+            <div id="f_toollist" class="tpl"></div>
+            <div class="sk-row"><button type="button" id="f_tool_add">＋ 新增工具</button><span class="help">讓它申請執行本機工具（例如影片轉逐字稿），你核准後在背景跑、跑完通知它；適合一輪對話等不了的長時間工作。</span></div>
+        </div>
+        <div id="f_modbody_pfile"><input id="f_pfile" value="${esc(a.personaFile || '')}" placeholder="相對於工作資料夾，例如 ledger/agent/記帳員.md"></div>
+        <div id="f_modbody_env"><textarea id="f_env" rows="2" placeholder="名稱=值，一行一個，例如：LEDGER_SHEET_ID=1hPF…">${esc(Object.entries(a.env || {}).map(([k, v]) => k + '=' + v).join('\n'))}</textarea></div>
+        <div style="display:none">${MODULES.map((m) => `<input type="checkbox" id="${m.input}" ${m.on(a) ? 'checked' : ''}>`).join('')}</div>
+        <div class="sk-row" style="margin-top:6px"><select id="f_mod_pick"></select><span class="help">專用模組（例如部門助理的「待辦清單」）不在這個選單，由職務範本或成員的 .md 設定檔開啟。</span></div>
+      </div>
+      <details class="field full fsec cl-only"><summary>🟠 Claude 專屬設定（工具限制、rtk 壓縮）<span class="help">${(a.tools || (a.allowedTools || []).length || (a.disallowedTools || []).length || a.rtk) ? '已設定' : '沒設定＝不限制'}</span></summary>
+            <input id="f_tools" value="${esc(a.tools || '')}" placeholder="只開放這些工具，例如 Bash,Read（留空 = 不限制）">
+            <textarea id="f_allow" rows="2" placeholder="允許的規則，一行一個，例如：&#10;Bash(ledger/ledger.cmd *)" style="margin-top:6px">${esc((a.allowedTools || []).join('\n'))}</textarea>
+            <textarea id="f_deny" rows="2" placeholder="禁止的規則，一行一個，例如：&#10;Bash(rm *)" style="margin-top:6px">${esc((a.disallowedTools || []).join('\n'))}</textarea>
+            <span class="help">搭配權限「default」：不在允許清單的指令會直接被拒絕。這是 Claude Code 本身強制的，不是只靠提示詞。</span>
+        <div class="claude-only" style="margin-top:8px">
+            <label class="opt" style="margin-top:8px"><input type="checkbox" id="f_rtk" ${a.rtk ? 'checked' : ''}> 🗜 壓縮指令輸出（rtk，只限 Claude 成員）</label>
+            <span class="help" id="f_rtkhelp">成員在 Bash 執行的 git、測試、建置等指令，輸出會先經過 rtk 精簡再交給它，省 token、對話也不會被長長的紀錄撐大。要先在這台電腦裝 rtk（PowerShell：<code>winget install rtk-ai.rtk</code>）。只影響勾選的成員，不會改你自己的 Claude Code 設定；rtk 不能替成員核准指令，權限照原本的設定。獨立成員和有「限制工具」的成員不會使用。</span>
+        </div>
+      </details>
     </div>
     <div class="modal-actions">
       ${editing ? `<button class="danger" id="f_delete">刪除成員</button>` : ''}
@@ -1307,8 +1329,28 @@ async function openAgentForm(id) {
     document.querySelectorAll('.cl-only').forEach((x) => (x.style.display = cl ? '' : 'none'));
     document.querySelectorAll('.claude-only').forEach((x) => (x.style.display = cl && !sa ? '' : 'none'));
   };
+  // 🧩 模組：只顯示已加入的；「加入模組」選單只列通用、適用這位成員的
+  const modOk = (m) => !m.standalone || $('f_standalone').checked;
+  document.querySelectorAll('[id^="f_modbody_"]').forEach((b) => { const card = document.querySelector('.modcard[data-mod="' + b.id.slice(10) + '"]'); if (card) card.appendChild(b); else b.remove(); });
+  function renderMods() {
+    let n = 0;
+    MODULES.forEach((m) => { const on = $(m.input).checked && modOk(m); if (on) n++;
+      document.querySelector('.modcard[data-mod="' + m.k + '"]').style.display = on ? '' : 'none'; });
+    $('f_mods_empty').style.display = n ? 'none' : '';
+    const can = MODULES.filter((m) => !m.bot && !$(m.input).checked && modOk(m));
+    $('f_mod_pick').innerHTML = '<option value="">＋ 加入模組…</option>' + can.map((m) => `<option value="${m.k}">${m.icon} ${esc(m.name)}</option>`).join('');
+    $('f_mod_pick').style.display = can.length ? '' : 'none';
+  }
+  $('f_mod_pick').onchange = (e) => { const m = MODULES.find((x) => x.k === e.target.value); if (!m) return; $(m.input).checked = true; renderMods(); };
+  document.querySelectorAll('[data-modrm]').forEach((b) => (b.onclick = () => {
+    const m = MODULES.find((x) => x.k === b.dataset.modrm);
+    if (m.k === 'data' && Object.values(dataCnt).some((n) => n > 0)) { toast('這位成員還有資料表／文件資料夾／工具，先在卡片裡刪掉再移除'); return; }
+    if (m.bot && !confirm('「' + m.name + '」是' + m.bot + '的模組，移除後只能用職務範本或 .md 設定檔再開啟。確定移除？')) return;
+    $(m.input).checked = false; renderMods();
+  }));
+  renderMods();
   syncKind();
-  $('f_standalone').onchange = syncKind;
+  $('f_standalone').onchange = () => { syncKind(); renderMods(); };
   engineSel.onchange = () => { syncEngine(true); syncKind(); };
   // 換小組時，工作資料夾還是預設值（空白、./workspace 或原本小組的資料夾）就跟著換成新小組的資料夾
   let prevTeam = $('f_team').value;
@@ -1336,17 +1378,21 @@ async function openAgentForm(id) {
       if (t.cwd) $('f_cwd').value = t.cwd;
       $('f_pfile').value = t.personaFile || ''; $('f_tools').value = t.tools || ''; $('f_allow').value = t.allow || ''; $('f_tgprefix').value = t.tgPrefix || '';
       if (t.env && !$('f_env').value.trim()) $('f_env').value = t.env;
-      $('f_brief').checked = !!t.brief; $('f_todokeeper').checked = !!t.todoKeeper; $('f_skillrev').checked = !!t.skillReviewer; $('f_fresh').checked = !!t.freshEachTurn;
-      if (t.afterTurn) { const [c0, ...rest] = String(t.afterTurn).trim().split(/\s+/); $('f_at_cmd').value = c0; $('f_at_args').value = rest.join(' '); $('f_at_if').value = t.afterTurnIfChanged || ''; }
-      syncKind(); syncPermNote();
+      MODULES.filter((m) => m.server).forEach((m) => { $(m.input).checked = (t.modules || []).includes(m.k); });
+      $('f_mod_pfile').checked = !!t.personaFile; if (t.env) $('f_mod_env').checked = true;
+      if (t.afterTurn) { const [c0, ...rest] = String(t.afterTurn).trim().split(/\s+/); $('f_at_cmd').value = c0; $('f_at_args').value = rest.join(' '); $('f_at_if').value = t.afterTurnIfChanged || ''; $('f_mod_after').checked = true; }
+      syncKind(); renderMods(); syncPermNote();
     }
     if (editing) $('f_reset').checked = true;
     toast(t.toast || '已套用「' + t.button + '」');
   }));
   // 📊📚 這位成員自己的資料表、文件資料夾（屬於它，不會出現在別的成員的設定裡；存了就用、刪了就不用）
+  const dataCnt = {};
+  const setDataSum = (k, n) => { dataCnt[k] = n; if (n > 0 && !$('f_mod_data').checked) { $('f_mod_data').checked = true; renderMods(); } };
   const renderSrcList = async () => {
     if (!editing) { $('f_srclist').innerHTML = '<span class="help">先儲存成員，才能新增它的資料表。</span>'; return; }
     let R; try { R = await api('/api/sources?agent=' + encodeURIComponent(id)); } catch { R = { sources: [] }; }
+    setDataSum('src', R.sources.length);
     RULE_EX = R.ruleExamples || {};
     $('f_srclist').innerHTML = R.sources.length ? R.sources.map((x) => `<div class="sk-row" style="margin:2px 0"><b>${esc(x.name)}</b><span class="help">${x.exists ? (x.ownRules ? '用人設裡自己的規則' : x.hasRules ? '有判讀規則' : '⚠️ 還沒有判讀規則') : '⚠️ 找不到設定檔'}</span><button type="button" data-srcedit="${esc(x.name)}">✏️ 編輯</button><button type="button" data-srcdel="${esc(x.name)}">刪除</button></div>`).join('') : '<span class="help">（還沒有）</span>';
     document.querySelectorAll('[data-srcedit]').forEach((b) => (b.onclick = () => openSourceForm(b.dataset.srcedit, { agentId: id, onSaved: renderSrcList })));
@@ -1359,6 +1405,7 @@ async function openAgentForm(id) {
   const renderDocList = async () => {
     if (!editing) { $('f_doclist').innerHTML = '<span class="help">先儲存成員，才能新增它的文件資料夾。</span>'; return; }
     let R; try { R = await api('/api/docs?agent=' + encodeURIComponent(id)); } catch { R = { docs: [] }; }
+    setDataSum('doc', R.docs.length);
     const st = (s) => !s ? '' : s.error ? '❌ ' + esc(s.error) : s.scanning ? '⏳ 整理中' : s.at ? '已讀 ' + s.files + ' 個檔案' : '';
     $('f_doclist').innerHTML = R.docs.length ? R.docs.map((x) => `<div class="sk-row" style="margin:2px 0"><b>${esc(x.name)}</b><span class="help">${x.ownRules ? '用人設裡自己的規則' : x.hasRules ? '有使用規則' : '⚠️ 還沒有使用規則'}｜${st(x.status)}</span><button type="button" data-docedit="${esc(x.name)}">✏️ 編輯</button><button type="button" data-docdel="${esc(x.name)}">刪除</button></div>`).join('') : '<span class="help">（還沒有）</span>';
     document.querySelectorAll('[data-docedit]').forEach((b) => (b.onclick = () => openDocForm(b.dataset.docedit, { agentId: id, onSaved: renderDocList })));
@@ -1371,6 +1418,7 @@ async function openAgentForm(id) {
   const renderToolList = async () => {
     if (!editing) { $('f_toollist').innerHTML = '<span class="help">先儲存成員，才能新增它的工具。</span>'; return; }
     let R; try { R = await api('/api/agents/' + encodeURIComponent(id) + '/tools'); } catch { R = { tools: [] }; }
+    setDataSum('tool', R.tools.length);
     $('f_toollist').innerHTML = R.tools.length ? R.tools.map((t) => `<div class="sk-row" style="margin:2px 0"><b>${esc(t.name)}</b><span class="help">${t.errors.length ? '⚠️ ' + esc(t.errors[0]) : '參數：' + esc(t.params.join('、') || '沒有') + (t.approve ? '｜每次核准' : '｜不用核准')}</span><button type="button" data-tooledit="${esc(t.name)}">✏️ 編輯</button><button type="button" data-tooldel="${esc(t.name)}">刪除</button></div>`).join('') : '<span class="help">（還沒有）</span>';
     document.querySelectorAll('[data-tooledit]').forEach((b) => (b.onclick = () => openToolForm(id, b.dataset.tooledit, { onSaved: renderToolList })));
     document.querySelectorAll('[data-tooldel]').forEach((b) => (b.onclick = async () => { if (!confirm('刪除工具「' + b.dataset.tooldel + '」？（定義會備份）')) return; try { await api('/api/agents/' + encodeURIComponent(id) + '/tools/' + encodeURIComponent(b.dataset.tooldel), { method: 'DELETE' }); } catch (e) { toast(e.message); } renderToolList(); }));
@@ -1400,11 +1448,11 @@ async function openAgentForm(id) {
       canHandoffTo: $('f_unres').checked ? null : [...document.querySelectorAll('#f_handoff input:checked')].map((x) => x.value),
       extraDirs: dirs.filter((d) => d.path),
       rtk: engineSel.value === 'claude' && !$('f_standalone').checked && $('f_rtk').checked,
-      brief: $('f_brief').checked,
-      afterTurn: { command: $('f_at_cmd').value, args: $('f_at_args').value, ifChanged: $('f_at_if').value, timeoutSec: $('f_at_to').value, pin: $('f_at_pin').value },
-      todoKeeper: $('f_todokeeper').checked, skillReviewer: $('f_skillrev').checked, freshEachTurn: $('f_fresh').checked, maintains: [...document.querySelectorAll('#f_maint input:checked')].map((x) => x.value),
+      modules: MODULES.filter((m) => m.server && $(m.input).checked && (!m.standalone || $('f_standalone').checked)).map((m) => m.k),
+      afterTurn: { command: $('f_mod_after').checked && $('f_standalone').checked ? $('f_at_cmd').value : '', args: $('f_at_args').value, ifChanged: $('f_at_if').value, timeoutSec: $('f_at_to').value, pin: $('f_at_pin').value },
+      maintains: $('f_mod_maint').checked ? [...document.querySelectorAll('#f_maint input:checked')].map((x) => x.value) : [],
       takeTurns: $('f_turns').checked && !$('f_standalone').checked, canInterrupt: $('f_urgent').checked && !$('f_standalone').checked, team: $('f_team').value,
-      standalone: $('f_standalone').checked, personaFile: $('f_pfile').value, env: $('f_env').value,
+      standalone: $('f_standalone').checked, personaFile: $('f_mod_pfile').checked && $('f_standalone').checked ? $('f_pfile').value : '', env: $('f_mod_env').checked ? $('f_env').value : '',
       tools: $('f_tools').value, allowedTools: $('f_allow').value, disallowedTools: $('f_deny').value,
       // 通訊設定在「📡 通訊管道」改；成員設定只在新增時帶範本的前綴（編輯時不送＝沿用原本的）
       ...(editing ? {} : { telegram: { prefix: $('f_tgprefix').value, userIds: $('f_tgprefix').value && TG && TG.allowedIds && TG.allowedIds.length === 1 ? String(TG.allowedIds[0]) : '' } }),
@@ -2389,7 +2437,7 @@ async function openTodo() {
     <div class="ln-check" id="td_out"></div>
     <label class="opt" style="margin-top:8px"><input type="checkbox" id="td_email" ${T.email ? 'checked' : ''}> ✉️ 使用 email 提醒（每日提醒信）</label>
     <span class="help">關掉時：群組裡不會提到 email、「信箱 xxx」不收、這裡不顯示提醒信的按鈕與設定步驟。要真的停止寄信，還要在 Google Sheet 選單按「待辦機器人 → 移除每日提醒信」。</span>
-    <p class="help">LINE 群組怎麼用：成員勾「📋 待辦清單能力」（或套用「待辦管家」範本），再到「📡 通訊管道」→「💚 LINE」④ 把群組交給它並啟用群組。同事 <code>@待辦管家 週五前 完成校正紀錄</code> 就會登記；<code>@待辦管家 我的待辦</code>、<code>#12 完成</code>、<code>#12 延到下週一</code>。成員只能改自己負責的，<b>主管</b>才能指派給別人、改別人的期限、取消事項。</p>
+    <p class="help">LINE 群組怎麼用：成員套用「待辦管家」範本（會加好「📋 待辦清單」模組），再到「📡 通訊管道」→「💚 LINE」④ 把群組交給它並啟用群組。同事 <code>@待辦管家 週五前 完成校正紀錄</code> 就會登記；<code>@待辦管家 我的待辦</code>、<code>#12 完成</code>、<code>#12 延到下週一</code>。成員只能改自己負責的，<b>主管</b>才能指派給別人、改別人的期限、取消事項。</p>
     <p class="help">📊 <b>唯讀資料表</b>（例如別人的儀器設備表，只讀不改）：到成員設定的「📊 唯讀資料表」填一個名稱（例如「儀器」）並儲存，再打開它的「✏️ 設定檔」寫上網址與分頁（有範例可以套用）。建立這份待辦 Sheet 的 Gmail 要打得開那份表。（也可以改在這份 Sheet 的「設定」分頁登記：A 欄 <code>唯讀資料表：儀器</code>、B 欄網址、C 欄分頁，只有登記的表能被讀，比較嚴格。）</p>
     <p class="help">⚠️ 這份清單是「方便追蹤的輔助工具」，不是正式紀錄。Google Sheet 在你的 Gmail 帳號底下，同事的訊息會經過 LINE、Google（agy）；事項裡請不要放機密資料。</p>
     <div class="modal-actions"><span class="spacer"></span><button id="td_close">關閉</button></div>`);
@@ -2485,8 +2533,8 @@ async function openLine() {
     <div class="sk-row"><button id="ln_pair" ${L.configured ? '' : 'disabled'}>產生配對碼</button>${L.allowedCount ? '<button id="ln_unpair">清除所有配對</button>' : ''}
       ${L.pairing ? `<span class="ln-code">${esc(L.pairing.code)}</span><span class="help">把這 6 位數字傳給 LINE 上的 bot（${pairLeft} 分鐘內有效，只能用一次）</span>` : ''}</div>
     <h3 class="sk-h">④ LINE 群組</h3>
-    <p class="help" style="margin:0 0 6px">把這個 LINE bot 拉進部門群組（先在官方帳號設定裡打開「允許加入群組」），再把上面的<b>配對碼貼在群組裡</b>，群組就啟用了。之後大家 <b>@它</b> 說話，就交給下面選的成員回覆；這位成員如果有勾「📋 待辦清單能力」，就會幫大家登記、查詢 Google Sheet 的待辦，沒勾就是一般對話。<b>它只處理 @它（或開頭寫呼叫詞）的訊息</b>，群組裡其他聊天不會看、不會記；群組的對話會記在那位成員的對話框裡。</p>
-    <div class="sk-row"><b>群組交給：</b><select id="ln_gagent"><option value="">（不使用群組）</option>${members.map((a) => `<option value="${esc(a.id)}" ${a.id === (keep.ln_gagent !== undefined ? keep.ln_gagent : (L.groupAgentId || (members.find((x) => x.todoKeeper) || {}).id || '')) ? 'selected' : ''}>${esc(a.name)}（${esc(a.role || a.engine)}）</option>`).join('')}</select><button class="primary" id="ln_gsave">儲存群組設定</button><span class="help">${L.groupAgentName ? '目前：' + esc(L.groupAgentName) + (L.groupAgentTodo ? '（📋 待辦清單能力）' : '（一般對話）') : '⚠️ 還沒有成員負責群組'}</span></div>
+    <p class="help" style="margin:0 0 6px">把這個 LINE bot 拉進部門群組（先在官方帳號設定裡打開「允許加入群組」），再把上面的<b>配對碼貼在群組裡</b>，群組就啟用了。之後大家 <b>@它</b> 說話，就交給下面選的成員回覆；這位成員如果有「📋 待辦清單」模組，就會幫大家登記、查詢 Google Sheet 的待辦，沒勾就是一般對話。<b>它只處理 @它（或開頭寫呼叫詞）的訊息</b>，群組裡其他聊天不會看、不會記；群組的對話會記在那位成員的對話框裡。</p>
+    <div class="sk-row"><b>群組交給：</b><select id="ln_gagent"><option value="">（不使用群組）</option>${members.map((a) => `<option value="${esc(a.id)}" ${a.id === (keep.ln_gagent !== undefined ? keep.ln_gagent : (L.groupAgentId || (members.find((x) => (x.modules || []).includes('todo')) || {}).id || '')) ? 'selected' : ''}>${esc(a.name)}（${esc(a.role || a.engine)}）</option>`).join('')}</select><button class="primary" id="ln_gsave">儲存群組設定</button><span class="help">${L.groupAgentName ? '目前：' + esc(L.groupAgentName) + (L.groupAgentTodo ? '（📋 待辦清單模組）' : '（一般對話）') : '⚠️ 還沒有成員負責群組'}</span></div>
     ${L.groupRisk && (L.groupRisk.block || L.groupRisk.warn) ? `<div class="sk-bad">🔒 ${esc(L.groupRisk.block ? '群組已停用：' + L.groupRisk.block + '。請換成唯讀的成員。' : L.groupRisk.warn)}${!L.groupRisk.block && L.groupAgentEffId && /程式資料夾裡/.test(L.groupRisk.warn) ? ' <button id="ln_movesafe">📦 一鍵搬到安全資料夾</button>' : ''}</div>` : ''}
     <div class="sk-row"><b>呼叫詞：</b><input id="ln_gwords" value="${esc(keep.ln_gwords !== undefined ? keep.ln_gwords : L.groupWords || '')}" placeholder="選填，例如：待辦、小幫手（用頓號分隔）" style="flex:1;min-width:180px"><span class="help">訊息開頭寫這些字也算叫它（成員名稱本來就算）；@ 選不到 bot 時很好用。</span></div>
     <div class="sk-row"><span>已啟用 ${L.groups} 個群組${L.groups ? '' : '（還沒有）'}</span>${L.groups ? '<button id="ln_cgroups">清除群組</button>' : ''}<button class="primary" id="ln_todo">📋 待辦清單（Google Sheet）設定…</button></div>
