@@ -97,6 +97,7 @@ function agyConfigServers() {
 // ---------- 成員實際用得到哪些 ----------
 function memberMcp(agent, servers) {
   const list = servers || [];
+  if (agent.engine === 'openai') return { servers: [], note: '本地 LLM 只做文字對話，不使用 MCP' };
   if (agent.engine === 'agy') return { servers: list.map((s) => s.name), note: agent.agyAccess === 'write' ? 'agy 成員能不能用 MCP 還沒實測' : '唯讀（計畫模式）：能不能用 MCP 還沒實測' };
   if (agent.engine === 'codex') return { servers: list.filter((s) => s.status !== 'off').map((s) => s.name), note: (agent.sandbox || 'workspace-write') === 'read-only' ? '唯讀沙箱：MCP 工具若要寫入或連網可能被擋' : '' };
   const deny = (agent.disallowedTools || []).filter((t) => /^mcp__/.test(t));
@@ -168,20 +169,31 @@ function create(ctx) {
     return e;
   }
 
+  // 🖥 本地 LLM（OpenAI 相容）：/health 與 /v1/models，沒有登入、沒有 MCP
+  async function checkLocal(url) {
+    const r = ctx.probeLocal ? await ctx.probeLocal(url) : { ok: false, error: '無法檢查' };
+    const s = ctx.seen().openai;
+    return { engine: 'openai', name: '🖥 本地 LLM（' + (r.base || url) + '）', installed: true, version: r.models && r.models.length ? '模型：' + r.models.join('、').slice(0, 80) : null,
+      login: { state: r.ok ? 'ok' : 'no', detail: r.ok ? '伺服器正常（/health：' + (r.health || 'ok') + '）' : r.error || '連不上', source: '/health 與 /v1/models', ...(s ? { lastRun: s } : {}) },
+      loginHelp: '啟動 llama-server（例如 llama-server -m 模型.gguf --port 8080 -c 8192），再按「🔄 重新檢查」',
+      mcp: [{ cwd: null, servers: [], source: '本地 LLM 只做文字對話，不使用 MCP' }] };
+  }
+
   async function refresh() {
     if (running) return running;
     running = (async () => {
       const agents = ctx.agents();
       const claudeCwds = [...new Set(agents.filter((a) => a.engine === 'claude').map((a) => a.cwd))].slice(0, 8);
-      const [claude, codex, agy] = await Promise.all([checkClaude(ctx.getBin('claude'), claudeCwds), checkCodex(ctx.getBin('codex')), checkAgy(ctx.getBin('agy'))]);
-      const engines = { claude, codex, agy };
+      const localUrls = [...new Set(agents.filter((a) => a.engine === 'openai').map((a) => ((a.llm || {}).baseUrl) || 'http://127.0.0.1:8080/v1'))].slice(0, 5);
+      const [claude, codex, agy, ...locals] = await Promise.all([checkClaude(ctx.getBin('claude'), claudeCwds), checkCodex(ctx.getBin('codex')), checkAgy(ctx.getBin('agy')), ...localUrls.map(checkLocal)]);
+      const engines = { claude, codex, agy, openai: locals[0] };
       const members = agents.map((a) => {
         const e = engines[a.engine]; if (!e) return null;
         const block = a.engine === 'claude' ? e.mcp.find((m) => m.cwd === a.cwd) : e.mcp[0];
         const mm = memberMcp(a, block ? block.servers : []);
         return { id: a.id, name: a.name, avatar: a.avatar, engine: a.engine, cwd: a.cwd, standalone: !!a.standalone, ...mm };
       }).filter(Boolean);
-      last = { at: Date.now(), engines: [claude, codex, agy], members };
+      last = { at: Date.now(), engines: [claude, codex, agy, ...locals], members };
       return last;
     })().finally(() => { running = null; if (ctx.broadcast) ctx.broadcast({ agentId: '*', kind: 'clistatus' }); });
     return running;

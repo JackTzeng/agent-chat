@@ -36,7 +36,7 @@
   .agent .name { font-weight: 600; }
   .agent .role { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .badge { font-size: 10px; padding: 1px 6px; border-radius: 6px; color: #fff; margin-left: 6px; vertical-align: 1px; }
-  .badge.claude { background: var(--claude); } .badge.codex { background: var(--codex); } .badge.agy { background: #4285f4; }
+  .badge.claude { background: var(--claude); } .badge.codex { background: var(--codex); } .badge.agy { background: #4285f4; } .badge.openai { background: #6b7280; }
   .dot { position: absolute; right: -1px; bottom: -1px; width: 12px; height: 12px; border-radius: 50%;
     border: 2px solid var(--panel); background: #9aa39a; }
   .agent.busy .dot { background: #e2a72e; animation: pulse 1s infinite; }
@@ -177,6 +177,7 @@
   .modal h2 { margin: 0 0 4px; font-size: 18px; }
   .modal .lead { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
   .fgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+  .llm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 12px; margin: 8px 0 6px; } .llm-grid label { font-size: 12px; display: flex; flex-direction: column; gap: 3px; } .seg-partial { white-space: pre-wrap; }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .field.full { grid-column: 1 / -1; }
   .field label { font-size: 13px; font-weight: 600; }
@@ -415,7 +416,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.55.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.56.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -649,7 +650,7 @@ function sendModes() {
   else if (sel) modes.push({ id: 'note', label: '📌 任務 #' + sel.id + ' 的指示' });
   if (a && a.busy) modes.push({ id: 'now', label: '⚡ 立即插話' }, { id: 'later', label: '🕒 這輪做完再給' });
   else modes.push({ id: 'send', label: '送出' });
-  if (a && a.standalone) modes.push({ id: 'task', label: '📋 交辦任務' });
+  if (a && a.standalone && a.engine !== 'openai') modes.push({ id: 'task', label: '📋 交辦任務' }); // 本地 LLM 寫不出【任務完成】，不能交辦任務
   return modes;
 }
 const MODE_HELP = {
@@ -810,7 +811,16 @@ function addBotRow(segments, meta, live, agentId, ts) {
 function liveAppend(agentId, seg) {
   let b = liveBubbles.get(agentId);
   if (!b) b = addBotRow([], '', true, agentId);
+  if (seg.type === 'text' || seg.type === 'error') { const p = b.querySelector('.seg-partial'); if (p) p.remove(); } // 完整的回覆到了，換掉串流中的文字
   b.insertBefore(renderSegment(seg, agentId), b.querySelector('.thinking'));
+}
+// 🖥 本地 LLM 串流中：邊收邊顯示（純文字；收完會換成正式的回覆）
+function livePartial(agentId, text) {
+  let b = liveBubbles.get(agentId);
+  if (!b) b = addBotRow([], '', true, agentId);
+  let p = b.querySelector('.seg-partial');
+  if (!p) { p = document.createElement('div'); p.className = 'seg-text seg-partial'; b.insertBefore(p, b.querySelector('.thinking')); }
+  p.textContent = text;
 }
 function liveFinish(agentId, meta) {
   const b = liveBubbles.get(agentId); if (!b) return;
@@ -1010,7 +1020,9 @@ const MODELS = {
     ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
   ],
 };
-const DEFAULT_MODEL = { claude: 'claude-opus-5-5', codex: 'gpt-6.2-sol', agy: 'gemini-3.8-flash-high' };
+const DEFAULT_MODEL = { claude: 'claude-opus-5-5', codex: 'gpt-6.2-sol', agy: 'gemini-3.8-flash-high', openai: '' };
+MODELS.openai = []; // 🖥 本地 LLM：按「測試連線」後從伺服器的 /v1/models 帶入（llama-server 不檢查名稱，留「預設」也可以）
+const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex', agy: 'Google Antigravity（agy）', openai: '🖥 本地 LLM（OpenAI 相容）' };
 const AGY_LABEL = {
   read: 'read：只讀、給意見，不改檔案也不執行指令（覆核者建議）',
   write: 'write：可以建立與修改檔案，也會執行指令（⚠️ 範圍是否限在工作資料夾還沒確認）',
@@ -1114,6 +1126,8 @@ async function openAgentForm(id, teamId) {
   const live = agentOf(id);
 
   const MODULES = memberModules();
+  const LLM_INFO = CFG.localLlm || {}, LLM_DEF = LLM_INFO.defaults || { baseUrl: 'http://127.0.0.1:8080/v1', temperature: 0.8, top_p: 0.9, repeat_penalty: 1.1, max_tokens: 300, contextLimit: 8192, timeoutSec: 300 };
+  const LLM = { ...LLM_DEF, ...(a.llm || {}) };
   openModal(`
     <h2>${editing ? '⚙️ 編輯成員' : '＋ 新增成員'}</h2>
     <p class="lead">${editing ? '模型、強度、權限下一句就生效；名稱、職責、人設要「開新對話」才會生效。' : '新成員會出現在左邊。其他成員要開新對話後，才會知道有這位新同事。'}</p>
@@ -1144,7 +1158,7 @@ async function openAgentForm(id, teamId) {
       </div>
       <div class="field">
         <label>引擎</label>
-        <select id="f_engine">${opts(['claude', 'codex', 'agy'], { claude: 'Claude Code', codex: 'Codex', agy: 'Google Antigravity（agy）' }, a.engine)}</select>
+        <select id="f_engine">${opts(['claude', 'codex', 'agy', 'openai'], ENGINE_LABEL, a.engine)}</select>
       </div>
       <div class="field">
         <label>模型</label>
@@ -1152,15 +1166,31 @@ async function openAgentForm(id, teamId) {
         <input id="f_model" value="${esc(a.model || '')}" placeholder="輸入模型代號，例如 gpt-6.2-sol" style="display:none">
         <span class="help" id="f_model_help">「預設」= 該 CLI 目前設定的預設模型</span>
       </div>
-      <div class="field">
+      <div class="field nollm">
         <label>推理強度</label>
         <select id="f_effort">${opts(CFG.options.efforts, EFFORT_LABEL, a.effort || '')}</select>
         <span class="help">越高越聰明，也越慢、越耗額度</span>
       </div>
-      <div class="field">
+      <div class="field nollm">
         <label>權限</label>
         <select id="f_perm"></select>
         <span class="help" id="f_permNote" style="color:var(--err)"></span>
+      </div>
+      <div class="field full llm-only" style="display:none">
+        <label>🖥 本地 LLM 伺服器</label>
+        <div class="sk-row"><input id="f_llm_url" value="${esc(LLM.baseUrl)}" placeholder="${esc(LLM_DEF.baseUrl)}" style="flex:1;min-width:220px"><button type="button" id="f_llm_test">🔌 測試連線</button></div>
+        <div class="help" id="f_llm_res"></div>
+        <div class="llm-grid">
+          <label>溫度 temperature<input id="f_llm_temperature" type="number" step="0.05" min="0" max="2" value="${esc(String(LLM.temperature))}"></label>
+          <label>top_p<input id="f_llm_top_p" type="number" step="0.05" min="0" max="1" value="${esc(String(LLM.top_p))}"></label>
+          <label>重複懲罰 repeat_penalty<input id="f_llm_repeat_penalty" type="number" step="0.05" min="0.5" max="2" value="${esc(String(LLM.repeat_penalty))}"></label>
+          <label>回覆長度上限 max_tokens<input id="f_llm_max_tokens" type="number" step="50" min="16" max="8192" value="${esc(String(LLM.max_tokens))}"></label>
+          <label>context 上限（token）<input id="f_llm_contextLimit" type="number" step="1024" min="1024" value="${esc(String(LLM.contextLimit))}"></label>
+          <label>逾時（秒，沒有新輸出就停）<input id="f_llm_timeoutSec" type="number" step="30" min="10" max="3600" value="${esc(String(LLM.timeoutSec))}"></label>
+        </div>
+        <span class="help">只做文字對話：不讀寫檔、不執行指令，也不收任何動作行（排程、待辦、Skill…）。不自己轉交：同事派給它的事，回覆一律交還給那位同事。<br>
+        每一輪附上人設和最近的對話，超過 context 上限就從最舊的對話開始裁（context 上限請跟 llama-server 的 <code>-c</code> 一樣）。同一台伺服器一次只送一個請求，其他的排隊。<br>
+        位址只能是這台電腦（127.0.0.1／localhost）${(LLM_INFO.hosts || []).length > 3 ? '，或 local-settings.txt 的 LOCAL_LLM_HOSTS：' + esc(LLM_INFO.hosts.slice(3).join('、')) : '；區網的位址要先寫進 local-settings.txt 的 <code>LOCAL_LLM_HOSTS</code>'}。llama-server 有設 <code>--api-key</code> 的話，把同一個值寫進 <code>LOCAL_LLM_KEY</code>${LLM_INFO.hasKey ? '（已設定）' : ''}。</span>
       </div>
       <div class="field full agy-only" style="display:none">
         <span class="help">🔑 第一次使用前，要在這台電腦的 PowerShell 輸入 <code>agy</code>，用 Google 帳號登入一次。想看有哪些模型：<code>agy models</code>。<br>
@@ -1171,8 +1201,8 @@ async function openAgentForm(id, teamId) {
       <div class="field full">
         <label class="opt"><input type="checkbox" id="f_standalone" ${a.standalone ? 'checked' : ''}> 🧍 獨立成員（不進工作流程）</label>
         <span class="help">訊息直接交給它處理、直接回覆：不建立任務、不交接、不需要核准，也不會被其他成員 @ 轉交。適合記帳員這種常駐助手。</span>
-        <div class="tpl" style="margin-top:6px">${ROLES.map((t, i) => t.kind === 'team' ? '' : `<button type="button" data-tpl="${i}" title="${esc(t.file)}">${esc(t.button)}</button>`).join('')}</div>
-        <span class="help">範本來自 <code>templates/roles</code> 的 .md 檔；想自訂就把 .md 複製到 <code>data/roles</code> 再修改（同檔名會取代內建的，更新程式也不會被蓋掉）。</span>
+        <div class="tpl nollm" style="margin-top:6px">${ROLES.map((t, i) => t.kind === 'team' ? '' : `<button type="button" data-tpl="${i}" title="${esc(t.file)}">${esc(t.button)}</button>`).join('')}</div>
+        <span class="help nollm">範本來自 <code>templates/roles</code> 的 .md 檔；想自訂就把 .md 複製到 <code>data/roles</code> 再修改（同檔名會取代內建的，更新程式也不會被蓋掉）。</span>
       </div>
       <div class="field full">
         <label>📡 通訊管道</label>
@@ -1180,13 +1210,13 @@ async function openAgentForm(id, teamId) {
         ${editing ? '<div class="sk-row" style="margin-top:4px"><button type="button" id="f_ch_open">📡 設定這位成員的 Telegram／LINE</button><span class="help">在新的小視窗設定，這裡還沒存的內容不會不見。所有成員的管道在左下「📡 通訊管道」一起看。</span></div>' : '<span class="help">新增成員後，再到「📡 通訊管道」設定 Telegram、LINE。</span>'}
         <input type="hidden" id="f_tgprefix" value="${esc((a.telegram || {}).prefix || '')}">
       </div>
-      <div class="field full">
+      <div class="field full nollm">
         <label>工作資料夾</label>
         <input id="f_cwd" value="${esc(a.cwd || teamCwd(a.team || newTeam) || './workspace')}" placeholder="./workspace 或 C:/Users/你/專案">
         <span class="help">同一小組的成員用同一個資料夾才能交接檔案（預設是小組的資料夾）；不同小組請分開。換資料夾後會開新的對話</span>
         ${editing && CFG.safeRoot && inAppDir(a.cwd || './workspace') ? `<div class="sk-row" style="margin-top:6px"><button type="button" id="f_movesafe">📦 一鍵搬到安全資料夾</button><span class="help">搬到 <code>${esc(CFG.safeRoot)}</code> 底下（程式資料夾外面，不跟存密鑰的設定檔放一起；會對外的成員建議搬）。原本的檔案會複製過去，舊資料夾保留。</span></div>` : ''}
       </div>
-      <div class="field full">
+      <div class="field full nollm">
         <label>額外可以存取的資料夾</label>
         <div id="f_dirs"></div>
         <div><button type="button" id="f_adddir">＋ 新增資料夾</button></div>
@@ -1198,15 +1228,15 @@ async function openAgentForm(id, teamId) {
         <select id="f_team">${(CFG.teams || []).map((tm) => `<option value="${esc(tm.id)}" ${tm.id === (a.team || newTeam) ? 'selected' : ''}>${esc((tm.icon || '') + ' ' + tm.name)}</option>`).join('')}</select>
         <span class="help">成員只和同一小組的人交接、輪流；不同小組的任務可以同時進行</span>
       </div>
-      <div class="field full team-only">
+      <div class="field full team-only nollm">
         <label class="opt"><input type="checkbox" id="f_turns" ${a.takeTurns ? 'checked' : ''}> 🔁 和團隊輪流工作</label>
         <span class="help">勾選的成員之間，同一時間只有一位在動手，其他的排隊（適合 PM / Coder / QA 這種會改同一批檔案的團隊）。不勾就不受限制，隨時都能和任何人同時工作。</span>
       </div>
-      <div class="field full team-only">
+      <div class="field full team-only nollm">
         <label class="opt"><input type="checkbox" id="f_urgent" ${(a.canInterrupt !== undefined ? a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || '')) ? 'checked' : ''}> ⚡ 可以緊急插話同事</label>
         <span class="help">派工訊息寫「【緊急】」時，會立刻中斷正在工作的同事，先處理這件事，再回頭做原本的工作。預設只有角色寫了 PM 的成員有；同一位同事冷卻時間內只能被插話一次（在「⚙️ 工作流程」設定）。</span>
       </div>
-      <div class="field full team-only">
+      <div class="field full team-only nollm">
         <label>可以把工作交給誰</label>
         <label class="opt"><input type="checkbox" id="f_unres" ${unrestricted ? 'checked' : ''}> 不限制（可以交給所有同事）</label>
         <div class="checks ${unrestricted ? 'disabled' : ''}" id="f_handoff">
@@ -1219,7 +1249,7 @@ async function openAgentForm(id, teamId) {
           : `<div class="help" style="margin:0 0 6px"><button type="button" id="f_md_on">📄 把行為設定集中到一份 .md</button> 人設、職責、唯讀資料表、勾選項目改用一份文字檔管理（記事本就能改，存檔幾秒內生效，不用更新 Agent Chat）。</div>`) : ''}
         <textarea id="f_persona" rows="7" placeholder="例如：你叫小安，是 QA。依 PLAN.md 的驗收標準實際測試，不通過就退回工程師……">${esc(a.persona || '')}</textarea>
       </div>
-      <div class="field full">
+      <div class="field full nollm">
         <label>🧩 模組（需要才加，沒加的不會出現）</label>
         <div id="f_mods">
           ${MODULES.map((m) => `<div class="modcard" data-mod="${m.k}"><div class="modhead"><b>${m.icon} ${esc(m.name)}</b>${m.bot ? '<span class="modtag">' + esc(m.bot) + '</span>' : ''}<span class="spacer"></span><button type="button" data-modrm="${m.k}" title="從這位成員移除">✕ 移除</button></div><span class="help">${m.desc}</span></div>`).join('')}
@@ -1345,6 +1375,8 @@ async function openAgentForm(id, teamId) {
       : eng === 'agy' ? opts(CFG.options.agyAccess || ['read', 'write'], AGY_LABEL, a.agyAccess || 'read')
       : opts(CFG.options.sandboxes, SANDBOX_LABEL, a.sandbox || 'workspace-write');
     document.querySelectorAll('.agy-only').forEach((x) => (x.style.display = eng === 'agy' ? '' : 'none'));
+    document.querySelectorAll('.llm-only').forEach((x) => (x.style.display = eng === 'openai' ? '' : 'none'));
+    $('f_model_help').textContent = eng === 'openai' ? '按「🔌 測試連線」會從伺服器帶入模型名稱；llama-server 不檢查名稱，留「預設」也可以' : '「預設」= 該 CLI 目前設定的預設模型';
     syncPermNote();
   }
   // agy 可寫：提醒它會執行指令；工作資料夾在 Agent Chat 程式資料夾裡面時特別警告
@@ -1361,9 +1393,10 @@ async function openAgentForm(id, teamId) {
   $('f_cwd').addEventListener('input', syncPermNote);
   syncEngine(false);
   const syncKind = () => {
-    const sa = $('f_standalone').checked, cl = engineSel.value === 'claude';
+    const sa = $('f_standalone').checked, cl = engineSel.value === 'claude', llm = engineSel.value === 'openai';
     document.querySelectorAll('.sa-only').forEach((x) => (x.style.display = sa ? '' : 'none'));
     document.querySelectorAll('.team-only').forEach((x) => (x.style.display = sa ? 'none' : ''));
+    document.querySelectorAll('.nollm').forEach((x) => { if (llm) x.style.display = 'none'; else if (!x.classList.contains('team-only')) x.style.display = ''; }); // 🖥 本地 LLM 用不到的選項
     document.querySelectorAll('.cl-only').forEach((x) => (x.style.display = cl ? '' : 'none'));
     document.querySelectorAll('.claude-only').forEach((x) => (x.style.display = cl && !sa ? '' : 'none'));
   };
@@ -1390,6 +1423,18 @@ async function openAgentForm(id, teamId) {
   syncKind();
   $('f_standalone').onchange = () => { syncKind(); renderMods(); };
   engineSel.onchange = () => { syncEngine(true); syncKind(); };
+  // 🖥 測試連線：/health＋/v1/models；有模型名稱就放進模型選單
+  $('f_llm_test').onclick = async () => {
+    const btn = $('f_llm_test'), out = $('f_llm_res');
+    btn.disabled = true; out.style.color = ''; out.textContent = '連線中…';
+    try {
+      const r = await api('/api/local-llm/test', { method: 'POST', body: JSON.stringify({ baseUrl: $('f_llm_url').value }) });
+      if (r.models && r.models.length) { MODELS.openai = r.models.map((m) => [m, m]); buildModels($('f_model').value || r.models[0]); } // 還沒填模型就用伺服器回報的
+      out.style.color = r.ok ? 'var(--ok, #16a34a)' : 'var(--err)';
+      out.textContent = r.ok ? '✅ 連上了（' + (r.health || 'ok') + '）' + (r.models && r.models.length ? '｜模型：' + r.models.join('、') : '') + (r.queue && r.queue.busy ? '｜正在回覆別人，另有 ' + r.queue.waiting + ' 個排隊' : '') : (r.error || '❌ 連不上');
+    } catch (e) { out.style.color = 'var(--err)'; out.textContent = '❌ ' + e.message; }
+    btn.disabled = false;
+  };
   // 換小組時，工作資料夾還是預設值（空白、./workspace 或原本小組的資料夾）就跟著換成新小組的資料夾
   let prevTeam = $('f_team').value;
   $('f_team').onchange = () => {
@@ -1411,7 +1456,7 @@ async function openAgentForm(id, teamId) {
     if (t.persona) $('f_persona').value = t.persona.replace(/\{name\}/g, name);
     if (t.kind !== 'team') {
       if (t.standalone !== undefined) $('f_standalone').checked = !!t.standalone;
-      if (t.engine && DEFAULT_MODEL[t.engine]) { engineSel.value = t.engine; syncEngine(true); buildModels(t.model || DEFAULT_MODEL[t.engine]); }
+      if (t.engine && t.engine in DEFAULT_MODEL) { engineSel.value = t.engine; syncEngine(true); buildModels(t.model || DEFAULT_MODEL[t.engine]); }
       if (t.perm) $('f_perm').value = t.perm;
       if (t.cwd) $('f_cwd').value = t.cwd;
       $('f_pfile').value = t.personaFile || ''; $('f_tools').value = t.tools || ''; $('f_allow').value = t.allow || ''; $('f_tgprefix').value = t.tgPrefix || '';
@@ -1495,7 +1540,11 @@ async function openAgentForm(id, teamId) {
       // 通訊設定在「📡 通訊管道」改；成員設定只在新增時帶範本的前綴（編輯時不送＝沿用原本的）
       ...(editing ? {} : { telegram: { prefix: $('f_tgprefix').value, userIds: $('f_tgprefix').value && TG && TG.allowedIds && TG.allowedIds.length === 1 ? String(TG.allowedIds[0]) : '' } }),
     };
-    if (engineSel.value === 'claude') body.permissionMode = $('f_perm').value; else if (engineSel.value === 'agy') body.agyAccess = $('f_perm').value; else body.sandbox = $('f_perm').value;
+    if (engineSel.value === 'claude') body.permissionMode = $('f_perm').value; else if (engineSel.value === 'agy') body.agyAccess = $('f_perm').value; else if (engineSel.value === 'openai') {
+      body.llm = { baseUrl: $('f_llm_url').value };
+      for (const k of ['temperature', 'top_p', 'repeat_penalty', 'max_tokens', 'contextLimit', 'timeoutSec']) body.llm[k] = $('f_llm_' + k).value;
+      body.effort = ''; body.extraDirs = []; body.modules = []; body.maintains = []; body.afterTurn = { command: '' };
+    } else body.sandbox = $('f_perm').value;
     // 名稱若改了，人設裡的舊名字也一起換
     if (editing && editing.name && body.name.trim() && editing.name !== body.name.trim()) body.persona = body.persona.split(editing.name).join(body.name.trim());
     $('f_save').disabled = true;
@@ -1568,7 +1617,7 @@ async function openTeamForm(teamId) {
   const want = typeof teamId === 'string' ? teamId : TEAM_SEL;
   const team = (CFG.teams || []).find((x) => x.id === want) || (CFG.teams || [])[0];
   const wf = JSON.parse(JSON.stringify((team && team.workflow) || CFG.workflow || { name: '', notes: '', stages: [] }));
-  const members = CFG.agents.filter((m) => !m.standalone && m.team === team.id); // 只有這個小組的成員；獨立成員不進工作流程
+  const members = CFG.agents.filter((m) => !m.standalone && m.team === team.id && m.engine !== 'openai'); // 只有這個小組的成員；獨立成員、本地 LLM（只做文字對話）不進工作流程
   const sName = (id) => (wf.stages.find((x) => x.id === id) || {}).name || '?';
   const strict = typeof team.approveWritableHandoffs === 'boolean' ? team.approveWritableHandoffs : CFG.approveWritableHandoffs;
   openModal(`
@@ -2376,6 +2425,7 @@ function connectEvents() {
     if (!shown(ev.agentId)) { if (['user', 'segment', 'done'].includes(ev.kind)) { unread.add(ev.agentId); renderAgents(); } return; }
     const stick = nearBottom();
     if (ev.kind === 'user') { addUserRow({ text: ev.text, from: ev.from, via: ev.via, cc: ev.cc, taskId: ev.taskId, system: ev.system }, ev.agentId); addBotRow([], '', true, ev.agentId); scrollDown(true); return; }
+    if (ev.kind === 'partial') livePartial(ev.agentId, ev.text);
     if (ev.kind === 'segment') liveAppend(ev.agentId, ev.segment);
     if (ev.kind === 'done') liveFinish(ev.agentId, ev.meta);
     if (stick) scrollDown(true);
@@ -2774,7 +2824,7 @@ async function openCliStatus(tab) {
       <p class="help">✅ 連線正常　❌ 連不上　⚠️ 需要登入或核准　⚙️ 已設定（沒有連線檢查）　⏸ 已停用。<br>只看不改：要新增或修改 MCP，請在 PowerShell 用各 CLI 自己的指令（例如 <code>claude mcp add</code>、<code>codex mcp add</code>），改完按「🔄 重新檢查」。這裡不顯示任何指令參數、網址或金鑰。</p>`;
   }
   openModal(`<h2>🧰 CLI 狀態</h2>
-    <p class="lead">三個 CLI 的登入與 MCP 串接，以及每位成員實際用得到哪些 MCP。只用不耗額度的查詢指令，不會改任何設定。</p>
+    <p class="lead">三個 CLI（和本地 LLM 伺服器）的登入與 MCP 串接，以及每位成員實際用得到哪些 MCP。只用不耗額度的查詢指令，不會改任何設定。</p>
     <div class="cli-tabs">${tabs}<span class="spacer"></span><small>${esc(when)}</small></div>
     <div class="cli-body">${body}</div>
     <div class="modal-actions"><span class="spacer"></span><button id="cli_close">關閉</button><button class="primary" id="cli_refresh" ${S.running ? 'disabled' : ''}>${S.running ? '檢查中…' : '🔄 重新檢查'}</button></div>`);

@@ -83,7 +83,7 @@ AGENT_ALLOWED_ROOTS=C:\EM_reports_copy
   "name": "許代書",             ← 顯示名稱，也是 @ 的名字
   "avatar": "📜",              ← 頭像（emoji）
   "role": "Coder · 實作",       ← 職稱，會告訴其他成員
-  "engine": "codex",           ← "claude"、"codex" 或 "agy"（Google Antigravity）
+  "engine": "codex",           ← "claude"、"codex"、"agy"（Google Antigravity）或 "openai"（本地 LLM，見下方）
   "model": "gpt-6-luna",       ← 模型，留空 = 該 CLI 的預設
   "effort": "max",             ← 推理強度，留空 = 預設
   "sandbox": "workspace-write",← 權限，見下方表格
@@ -455,6 +455,15 @@ Agent Chat 不內建它（不加 Python 相依），做法是裝在這台電腦�
 - ⚠️ Google 免費方案的資料可能被人工審閱；請自行確認送進去的內容可以交給 Google
 - **用量**：agy 不提供剩餘額度。左下「用量額度」的 agy 區塊是 Agent Chat 自己統計的本週（週一起）輪數與 tokens，Telegram `/usage` 也有
 - **🪫 額度用完**：agy 回報額度用完時，成員卡片顯示預計恢復時間（取自錯誤訊息，沒寫就先等 1 小時）。在那之前同事轉交、任務、排程不會交給它，派工的同事會收到通知請他改派；網頁與 Telegram 會通知你。你直接傳訊息給它會再試一次，成功就自動解除；到「⚙️ 設定」按儲存也能手動解除
+
+### 本地 LLM 成員（engine: "openai"）
+用本機的 llama-server（或其他 OpenAI 相容 API）當模型，例如角色扮演的小模型。**只做文字對話**：不讀寫檔、不執行指令，系統也不收它寫的任何動作行。
+1. 先啟動 llama-server，例如 `llama-server -m 模型.gguf --port 8080 -c 8192`，在 PowerShell 用 `curl.exe http://127.0.0.1:8080/health` 確認
+2. 新增成員 → 引擎選「🖥 本地 LLM（OpenAI 相容）」→ 按「🔌 測試連線」→ 填人設 → 新增
+3. 「context 上限」請和 llama-server 的 `-c` 一樣；超過時系統從最舊的對話開始裁。CPU 跑長對話很慢，「逾時」是「多久沒有新輸出就停」，預設 300 秒
+- 位址只能是這台電腦；區網的伺服器在 `local-settings.txt` 加 `LOCAL_LLM_HOSTS=192.168.1.20`。llama-server 有 `--api-key` 時加 `LOCAL_LLM_KEY=…`
+- 同一台伺服器一次只送一個請求，其他的排隊
+- 不自己 @ 轉交；同事派給它的事，回覆自動交還那位同事（適合「導演＋多個角色」的小組）。不能負責工作流程的階段、不能交辦任務
 
 ## 9. 成員工作時插話
 
