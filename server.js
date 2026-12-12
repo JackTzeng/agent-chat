@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.55.0';
+const VERSION = '3.55.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -11,6 +11,7 @@ const EventEmitter = require('events');
 const hooks = new EventEmitter(); // 給 Telegram 等外掛監聽：user / done / task
 const taskLib = require('./tasks');
 const agy = require('./agy');
+const mentions = require('./mentions');
 const cliStatusLib = require('./clistatus');
 const skillsLib = require('./skills');
 const lineLib = require('./line');
@@ -790,16 +791,14 @@ function manualShift(agent) {
   return null;
 }
 
-const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// 「不要 @某人」、程式碼裡、email 裡的 @ 不算（mentions.js）
 function findMentions(agent, text) {
-  return allowedTargets(agent).filter((a) =>
-    new RegExp('@\\s?(' + escRe(a.name) + '|' + escRe(a.id) + ')', 'i').test(text));
+  return mentions.addressed(text, allowedTargets(agent));
 }
 
 // 使用者的訊息裡 @ 了誰（不受 canHandoffTo 限制），就同時交給那位
 function userMentions(agent, text) {
-  return AGENTS.filter((a) => a.id !== agent.id &&
-    new RegExp('@\\s?(' + escRe(a.name) + '|' + escRe(a.id) + ')', 'i').test(text));
+  return mentions.addressed(text, AGENTS.filter((a) => a.id !== agent.id));
 }
 function userSend(agent, text, via) {
   const cc = userMentions(agent, text);
