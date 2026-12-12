@@ -40,6 +40,17 @@ test('叫他的 @ 照舊交給他', () => {
   assert.deepEqual(who('交給 @巴哈姆特導演'), ['dir']);
 });
 
+test('名字是別人名字的開頭：只對到最長的那位', () => {
+  const B = [{ id: 'em', name: 'Em' }, { id: 'emily', name: 'Emily' }, { id: 'w', name: '編劇' }, { id: 'w2', name: '編劇助理' }, { id: 'a', name: 'a' }];
+  const pick = (s) => mentions.addressed(s, B).map((a) => a.id).sort();
+  assert.deepEqual(pick('@Emily 你好'), ['emily']);
+  assert.deepEqual(pick('@Em 你好'), ['em']);
+  assert.deepEqual(pick('@編劇助理 幫忙'), ['w2']);
+  assert.deepEqual(pick('@編劇 幫忙'), ['w']);
+  assert.deepEqual(pick('@a1b 不是誰'), []);
+  assert.deepEqual(mentions.found('@Emily 你好', B).map((x) => x.agent.id), ['emily']);
+});
+
 const MOCK_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs');
 let inp = ''; process.stdin.on('data', (d) => (inp += d)).on('end', () => {
@@ -128,4 +139,9 @@ test('網頁訊息只交給真的被 @ 的成員', { timeout: 60000 }, async (t)
   await idleAll(); await sleep(300);
   assert.equal(calls().length, 7);
   assert.ok(calls().some((c) => c.includes('並在訊息中 @ 了你') && c.includes('PICK2')));
+  // 勾選裡有訊息沒 @ 到的成員：不交
+  j = await api('/api/chat/dev', 'POST', { text: 'PICK3 沒提到誰', cc: ['pm'] });
+  assert.deepEqual(j.cc, []);
+  await idleAll(); await sleep(300);
+  assert.equal(calls().length, 8);
 });

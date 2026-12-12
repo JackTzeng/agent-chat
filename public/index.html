@@ -907,16 +907,22 @@ async function send() {
       toast(r.result === 'interrupted' ? '⚡ 已插話：' + w.name + ' 會帶著你的指示接著做' : '✅ 已送出');
     } else {
       const a = agentOf(current); if (!a) return;
-      const cc = text.includes('@') ? await confirmMentions(a, text) : [];
+      let cc = [];
+      if (text.includes('@')) {
+        if (MENTION_ASKING) return; // 確認視窗已經在問了（連按兩次 Enter）
+        MENTION_ASKING = true;
+        try { cc = await confirmMentions(a, text); } finally { MENTION_ASKING = false; }
+      }
       if (cc === null) return; // 取消：訊息留在輸入框
       done();
       const r = await api('/api/chat/' + a.id, { method: 'POST', body: JSON.stringify({ text, cc }) });
-      if (r.task) { MT_SEL = r.task; toast(r.taskAction === 'reply' ? '✅ 已回覆任務 #' + r.task : r.taskAction === 'note' ? '📌 已加入任務 #' + r.task + ' 的指示' : '🔔 任務 #' + r.task + ' 在等你驗收，請在上方核准或退回'); return; }
+      if (r.task) { MT_SEL = r.task; if (r.cc && r.cc.length) setTimeout(() => toast('📢 也同時交給 ' + r.cc.join('、')), 2500); toast(r.taskAction === 'reply' ? '✅ 已回覆任務 #' + r.task : r.taskAction === 'note' ? '📌 已加入任務 #' + r.task + ' 的指示' : '🔔 任務 #' + r.task + ' 在等你驗收，請在上方核准或退回'); return; }
       if (r.cc && r.cc.length) toast('📢 也同時交給 ' + r.cc.join('、'));
       else if (r.queued) toast('📢 已排隊，輪到時會自動開始');
     }
   } catch (e) { toast(e.message); if (raw && !$('input').value) $('input').value = raw; }
 }
+let MENTION_ASKING = false;
 // 📢 訊息裡提到了其他成員：送出前問要不要也交給他們。回傳要一起交給的成員 id（[]＝只給這位），null＝取消
 async function confirmMentions(a, text) {
   const { mentions } = await api('/api/mentions/' + a.id, { method: 'POST', body: JSON.stringify({ text }) });

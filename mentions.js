@@ -18,41 +18,43 @@ function stripCode(text) {
     .replace(/`[^`\n]*`/g, ' ');
 }
 
-// text 裡是否真的 @ 了這個名字（任一個 key：名稱或 id）
-function addresses(text, keys) {
-  const body = stripCode(text);
-  const alts = keys.filter(Boolean).map(escRe);
-  if (!alts.length) return false;
-  const re = new RegExp('@\\s?(?:' + alts.join('|') + ')', 'gi');
-  let m;
-  while ((m = re.exec(body))) {
-    const before = body.slice(Math.max(0, m.index - 12), m.index);
-    if (/[A-Za-z0-9._%+\-]$/.test(before)) continue; // email／網址
-    if (NEGATION.test(before)) continue;
-    return true;
+// 找出 text 裡每一個「@名字」，對到哪位成員。名稱或 id 結尾是英數字時，後面不能緊接英數字
+//（@Em 不會對到「@Emily」）；同一個 @ 對到好幾位時取最長的（@編劇助理 不算 @編劇）。
+function scan(text, agents) {
+  const hits = [];
+  for (const a of agents || []) {
+    if (!a) continue;
+    for (const k of [a.name, a.id]) {
+      if (!k) continue;
+      const tail = /[A-Za-z0-9_]$/.test(k) ? '(?![A-Za-z0-9_])' : '';
+      const re = new RegExp('@\\s?' + escRe(k) + tail, 'gi');
+      let m;
+      while ((m = re.exec(text))) hits.push({ agent: a, at: m.index, len: m[0].length });
+    }
   }
-  return false;
+  const best = new Map(); // @ 的位置 → 最長的長度
+  for (const h of hits) best.set(h.at, Math.max(best.get(h.at) || 0, h.len));
+  return hits.filter((h) => h.len === best.get(h.at)
+    && !/[A-Za-z0-9._%+\-]$/.test(text.slice(Math.max(0, h.at - 1), h.at))); // email／網址
 }
 
-// 從 agents 裡挑出 text 真的 @ 到的
+// 從 agents 裡挑出 text 真的 @ 到的（是在叫他，不是「不要 @他」或程式碼裡的）
 function addressed(text, agents) {
-  return (agents || []).filter((a) => a && addresses(text, [a.name, a.id]));
+  const body = stripCode(text);
+  const ok = new Set();
+  for (const h of scan(body, agents)) {
+    if (!NEGATION.test(body.slice(Math.max(0, h.at - 12), h.at))) ok.add(h.agent);
+  }
+  return (agents || []).filter((a) => ok.has(a));
 }
 
-// 網頁送出前確認用：訊息裡只要出現「@名字」就列出來（不管是不是叫他），
+// 網頁送出前確認用：訊息裡只要出現「@名字」就列出來（不管是不是叫他，email 除外），
 // suggested＝系統判斷是在叫他（確認視窗預設勾選），最後以使用者勾選為準
 function found(text, agents) {
   const raw = String(text || '');
-  const seen = (a) => {
-    const alts = [a.name, a.id].filter(Boolean).map(escRe);
-    if (!alts.length) return false;
-    const re = new RegExp('@\\s?(?:' + alts.join('|') + ')', 'gi');
-    let m;
-    while ((m = re.exec(raw))) if (!/[A-Za-z0-9._%+\-]$/.test(raw.slice(Math.max(0, m.index - 1), m.index))) return true; // email 不列
-    return false;
-  };
-  return (agents || []).filter((a) => a && seen(a))
-    .map((a) => ({ agent: a, suggested: addresses(raw, [a.name, a.id]) }));
+  const seen = new Set(scan(raw, agents).map((h) => h.agent));
+  const yes = new Set(addressed(raw, agents));
+  return (agents || []).filter((a) => seen.has(a)).map((a) => ({ agent: a, suggested: yes.has(a) }));
 }
 
-module.exports = { addressed, addresses, found, stripCode, NEGATION };
+module.exports = { addressed, found, stripCode, NEGATION };

@@ -797,16 +797,18 @@ function findMentions(agent, text) {
 }
 
 // 使用者的訊息裡 @ 了誰（不受 canHandoffTo 限制），就同時交給那位
-function userMentions(agent, text) {
-  return mentions.addressed(text, AGENTS.filter((a) => a.id !== agent.id));
+// ccIds：網頁送出前使用者在確認視窗勾選的成員（陣列＝以它為準，但只限訊息裡真的有 @ 到的）；沒給（Telegram、舊網頁）就由系統判斷
+function userMentions(agent, text, ccIds) {
+  const others = AGENTS.filter((a) => a.id !== agent.id);
+  if (!Array.isArray(ccIds)) return mentions.addressed(text, others);
+  const seen = new Set(mentions.found(text, others).map((x) => x.agent.id));
+  return others.filter((a) => seen.has(a.id) && ccIds.includes(a.id));
 }
-// ccIds：網頁送出前使用者在確認視窗勾選的成員（陣列＝以它為準）；沒給（Telegram、舊網頁）就由系統判斷
+function ccSend(agent, text, cc, via) { for (const t of cc) dispatch(t, text, { via, cc: agent.id }); }
 function userSend(agent, text, via, ccIds) {
-  const cc = Array.isArray(ccIds)
-    ? AGENTS.filter((a) => a.id !== agent.id && ccIds.includes(a.id))
-    : userMentions(agent, text);
+  const cc = userMentions(agent, text, ccIds);
   dispatch(agent, text, { via, ccTo: cc.map((a) => a.id) });
-  for (const t of cc) dispatch(t, text, { via, cc: agent.id });
+  ccSend(agent, text, cc, via);
   return cc;
 }
 
@@ -2900,12 +2902,15 @@ const server = http.createServer(async (req, res) => {
       const { text, cc: ccIds } = await readBody(req);
       if (!text || !String(text).trim()) return send(res, 400, { error: '訊息是空的' });
       const queued = mustWait(agent);
+      const picked = Array.isArray(ccIds) ? ccIds.map(String) : undefined;
+      // 走特殊路徑（任務回覆、待辦管家、資料表）時：網頁確認視窗勾選的成員一樣同時收到（舊網頁沒送 cc 就照舊不轉）
+      const extraCc = () => { const cc = picked ? userMentions(agent, String(text), picked) : []; ccSend(agent, String(text), cc); return cc.map((a) => a.name); };
       // 📋「#編號 內容」：這位成員進行中的任務（等回覆→回覆、進行中→加入指示）
       const hm = agent.standalone && String(text).match(/^\s*#(\d+)\s+([\s\S]+)$/);
       if (hm) {
         try {
           const r = tasks.memberMessage(agent.id, Number(hm[1]), hm[2].trim(), 'web');
-          if (r) return send(res, 200, { ok: true, task: r.task.id, taskAction: r.action, queued: false, cc: [] });
+          if (r) return send(res, 200, { ok: true, task: r.task.id, taskAction: r.action, queued: false, cc: extraCc() });
         } catch (e) { return send(res, 400, { error: e.message }); }
       }
       if (isTodoKeeper(agent) && todoBook.configured()) {
@@ -2916,17 +2921,17 @@ const server = http.createServer(async (req, res) => {
         catch (e) { logExchange(agent, String(text), '⚠️ 系統讀不到待辦清單：' + e.message + '（這則沒有交給 AI，修好後再問一次）'); console.error('📋 網頁對話讀待辦清單失敗：' + e.message); return send(res, 200, { ok: true, queued: false, cc: [] }); }
         if (hasRefs(agent)) { const rc = await refCtx(agent, String(text), { via: 'web', who: '管理員' }); if (rc) body = rc + '\n\n' + body; }
         dispatch(agent, body, { via: 'web', shown: String(text), todoWeb: true });
-        return send(res, 200, { ok: true, queued, cc: [] });
+        return send(res, 200, { ok: true, queued, cc: extraCc() });
       }
       if (((agent.dataSources || []).length && todoBook.configured()) || (agent.docFolders || []).length) {
         // 📊 唯讀資料表／📚 文件資料夾：系統先讀、整理好附在訊息裡
         const rc = await refCtx(agent, String(text), { via: 'web', who: '管理員' });
         if (rc) {
           dispatch(agent, '【網頁對話（系統整理）】\n' + rc + '\n\n【使用者說的話】\n' + String(text), { via: 'web', shown: String(text) });
-          return send(res, 200, { ok: true, queued, cc: [] });
+          return send(res, 200, { ok: true, queued, cc: extraCc() });
         }
       }
-      const cc = userSend(agent, String(text), undefined, Array.isArray(ccIds) ? ccIds.map(String) : undefined);
+      const cc = userSend(agent, String(text), undefined, picked);
       return send(res, 200, { ok: true, queued, cc: cc.map((a) => a.name) });
     }
     if (p === '/api/rtk' && req.method === 'GET') return send(res, 200, rtkStatus(url.searchParams.get('gain') === '1'));
