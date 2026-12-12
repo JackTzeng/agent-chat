@@ -800,8 +800,11 @@ function findMentions(agent, text) {
 function userMentions(agent, text) {
   return mentions.addressed(text, AGENTS.filter((a) => a.id !== agent.id));
 }
-function userSend(agent, text, via) {
-  const cc = userMentions(agent, text);
+// ccIds：網頁送出前使用者在確認視窗勾選的成員（陣列＝以它為準）；沒給（Telegram、舊網頁）就由系統判斷
+function userSend(agent, text, via, ccIds) {
+  const cc = Array.isArray(ccIds)
+    ? AGENTS.filter((a) => a.id !== agent.id && ccIds.includes(a.id))
+    : userMentions(agent, text);
   dispatch(agent, text, { via, ccTo: cc.map((a) => a.id) });
   for (const t of cc) dispatch(t, text, { via, cc: agent.id });
   return cc;
@@ -2883,10 +2886,18 @@ const server = http.createServer(async (req, res) => {
       const run = runs.get(m[1]);
       return send(res, 200, { history: loadHistory(m[1]), live: run ? run.segments : null, queue: queueInfo(m[1]) });
     }
-    if ((m = p.match(/^\/api\/chat\/([\w-]+)$/)) && req.method === 'POST') {
+    // 📢 送出前確認：訊息裡提到了哪些成員、哪些看起來是在叫他（預設勾選）
+    if ((m = p.match(/^\/api\/mentions\/([\w-]+)$/)) && req.method === 'POST') {
       const agent = agentById(m[1]);
       if (!agent) return send(res, 404, { error: '找不到這個 agent' });
       const { text } = await readBody(req);
+      const list = mentions.found(String(text || ''), AGENTS.filter((a) => a.id !== agent.id));
+      return send(res, 200, { mentions: list.map((x) => ({ id: x.agent.id, name: x.agent.name, suggested: x.suggested })) });
+    }
+    if ((m = p.match(/^\/api\/chat\/([\w-]+)$/)) && req.method === 'POST') {
+      const agent = agentById(m[1]);
+      if (!agent) return send(res, 404, { error: '找不到這個 agent' });
+      const { text, cc: ccIds } = await readBody(req);
       if (!text || !String(text).trim()) return send(res, 400, { error: '訊息是空的' });
       const queued = mustWait(agent);
       // 📋「#編號 內容」：這位成員進行中的任務（等回覆→回覆、進行中→加入指示）
@@ -2915,7 +2926,7 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, { ok: true, queued, cc: [] });
         }
       }
-      const cc = userSend(agent, String(text));
+      const cc = userSend(agent, String(text), undefined, Array.isArray(ccIds) ? ccIds.map(String) : undefined);
       return send(res, 200, { ok: true, queued, cc: cc.map((a) => a.name) });
     }
     if (p === '/api/rtk' && req.method === 'GET') return send(res, 200, rtkStatus(url.searchParams.get('gain') === '1'));

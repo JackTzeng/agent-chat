@@ -112,4 +112,20 @@ test('網頁訊息只交給真的被 @ 的成員', { timeout: 60000 }, async (t)
   await api('/api/chat/pm', 'POST', { text: 'REPLYNEG' });
   await idleAll(); await sleep(500);
   assert.equal(calls().length, 4, calls().join('\n----\n'));
+
+  // 4) 網頁送出前確認：列出提到的成員、哪些預設勾選（email 不列）
+  j = await api('/api/mentions/dev', 'POST', { text: '不要 @qa，請 @pm 看一下，寄 x@dev.com' });
+  assert.deepEqual(j.mentions, [{ id: 'pm', name: 'pm', suggested: true }, { id: 'qa', name: 'qa', suggested: false }]);
+  assert.deepEqual((await api('/api/mentions/dev', 'POST', { text: '沒有提到誰' })).mentions, []);
+
+  // 5) 網頁送了勾選結果（cc）就以它為準：沒勾的就算是「@pm 請看」也不交，勾了的就算是「不要 @qa」也交
+  j = await api('/api/chat/dev', 'POST', { text: 'PICK1 @pm 請看', cc: [] });
+  assert.deepEqual(j.cc, []);
+  await idleAll(); await sleep(300);
+  assert.equal(calls().length, 5);
+  j = await api('/api/chat/dev', 'POST', { text: 'PICK2 不要 @qa', cc: ['qa', 'dev', 'nobody'] });
+  assert.deepEqual(j.cc, ['qa']); // 自己、不存在的成員會被略過
+  await idleAll(); await sleep(300);
+  assert.equal(calls().length, 7);
+  assert.ok(calls().some((c) => c.includes('並在訊息中 @ 了你') && c.includes('PICK2')));
 });

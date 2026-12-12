@@ -39,4 +39,20 @@ function addressed(text, agents) {
   return (agents || []).filter((a) => a && addresses(text, [a.name, a.id]));
 }
 
-module.exports = { addressed, addresses, stripCode, NEGATION };
+// 網頁送出前確認用：訊息裡只要出現「@名字」就列出來（不管是不是叫他），
+// suggested＝系統判斷是在叫他（確認視窗預設勾選），最後以使用者勾選為準
+function found(text, agents) {
+  const raw = String(text || '');
+  const seen = (a) => {
+    const alts = [a.name, a.id].filter(Boolean).map(escRe);
+    if (!alts.length) return false;
+    const re = new RegExp('@\\s?(?:' + alts.join('|') + ')', 'gi');
+    let m;
+    while ((m = re.exec(raw))) if (!/[A-Za-z0-9._%+\-]$/.test(raw.slice(Math.max(0, m.index - 1), m.index))) return true; // email 不列
+    return false;
+  };
+  return (agents || []).filter((a) => a && seen(a))
+    .map((a) => ({ agent: a, suggested: addresses(raw, [a.name, a.id]) }));
+}
+
+module.exports = { addressed, addresses, found, stripCode, NEGATION };
