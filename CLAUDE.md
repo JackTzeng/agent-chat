@@ -10,6 +10,7 @@
 - `modules.js` 🧩 成員模組（v3.54）：`agent.modules`（brief／fresh／skillReview／todo）取代舊旗標，`has`／`migrate`（啟動遷移）／`fromInput`（API 也收舊旗標）／`mdLine`／`fromMd`（.md「模組:」＋舊寫法）／`catalog`（`/api/config` 的 `options.modules`，前端照它長出模組卡片）；`bot` 欄位＝某種 bot 專用，不在設定頁加入選單。**新功能請加模組，不要再加共通選項**
 - `caps.js` 🔐 成員的實際能力（`caps.of(agent)` → write／exec／acts／label）：任務交接核准、LINE 群組檢查（`groupRisk`）、權限畫面共用，照 CLI 實際會怎麼跑（含預設值）判斷；新增「可不可以動手」的判斷一律用它
 - `capview.js` 🧰 能力一覽：`build(agent, facts)` 產生一位成員實際能用的資料／動作行／CLI／管道＋落差警告；`actionPolicy`／`allowAction(agent, key, opts, facts)` 是動作行「在哪些對話會執行」的唯一判斷，server.js 收動作行（排程、Skill）與組提示詞（`fullHeader`）都問它
+- `mentions.js` 📢 訊息裡哪些「@名字」算是交給他（`addressed(text, agents)`）：否定詞後面、程式碼裡、email 裡的不算；`userMentions`（Telegram／舊網頁的使用者訊息同時交給）與 `findMentions`（成員回覆轉交）共用。網頁送出前確認（v3.55.1）：`found()`→`/api/mentions/:id`→前端 `confirmMentions` 勾選→`/api/chat/:id` 的 `cc` 為準
 - `agy.js` Google agy 的參數、權限對應、stream-json 解析；`security.js` 路徑與權限檢查
 - `todo.js` 📋 部門待辦：解析模型的動作行（`【待辦】新增｜事項=…`、`【選項】`）、權限（成員／主管）、呼叫 Apps Script、組給模型看的「目前待辦清單」；`templates/todo/Code.gs` 是貼進使用者 Google Sheet 的 Apps Script（寫表＋每日寄信）。模型是 agy 唯讀、**不執行任何指令、也不讀寫檔**（`agy.NO_FILES_NOTE`），寫入一律由系統做；`isTodoKeeper(agent)`＝成員有 `todo` 模組（`mods.has(a, 'todo')`），網頁對話（`opts.todoWeb`）與 LINE 群組都會附清單並由系統代寫（網頁＝管理員／主管）
 - `line.js` 💚 LINE bot：獨立連接埠的 webhook（驗簽章）、配對、reply／push、cloudflared 一鍵通道；設定畫面「💚 LINE」。👥 群組人員核准（核心）：`line.people`（agents.json，`isKnown`／`requestPerson`／`decidePerson`），陌生人不交給 AI、通知管理者（hook `line-person`、Telegram `/line`、LINE 私聊「核准成員 N」、`/api/line/people/:uid`）；群組 dispatch 帶 `trust: 'group'`，server.js close handler 依信任等級（不是管道名稱）擋轉交／【決策】／提案。👤 **使用者權限是唯一依據**（v3.43.0）：`line.people[uid]`＝{ name、named、role（成員／主管）、status（ok／wait／no＝停用）、dm、lineName }，管理者＝`allowedUserIds`（一律主管，名字在 `ownerNames`）；`identity(uid)`／`setPersonRole`（同步 `todo.setRole` 寫回 Sheet）；待辦的 `todoWho` 以這裡的姓名與角色為準，Sheet 只補 email；同事一對一 `handleColleagueDm`（`canDm`，群組成員回應、`trust: 'group'`、`scope: 'ld:<uid>'`、`line.colleague`）。`LINE_API_BASE`、`LINE_PORT`、`CLOUDFLARED_BIN` 可換（測試用）
@@ -31,7 +32,7 @@
 
 ## 開發慣例
 - 不加任何 npm 相依套件；Node 18+。
-- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 35 檔全過。
+- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 36 檔全過。
 - 測試會把原始碼複製到暫存資料夾跑真的伺服器：清單由 `tests/_files.js` 自動列出 repo 根目錄所有 `.js`（`copyServer(dir, [其他檔案])`），新增模組**不用**再改測試檔；非 .js 的檔案（例如 `agents.example.json`、`templates/…`）才要在呼叫時列出。
 - 測試用「假 CLI」（`tests/*.test.js` 裡的 MOCK_*）加真的伺服器，環境變數：`CLAUDE_BIN`／`CODEX_BIN`／`AGY_BIN`、`AGENTCHAT_NO_UPDATE_CHECK=1`、`AGENT_ENV_ALLOWLIST`。
 - 發版：同步改 `server.js` 的 `VERSION`、`public/index.html` 的 `UI_VERSION`、`CHANGELOG.md`（最上面加一節）、必要時 `README.md`；commit 訊息用「v3.x.y：做了什麼」；推到 `main`。使用者在網頁按「⬆️ 更新／重新啟動」取得新版（updater 遇到已追蹤檔案被改動會拒絕更新，所以**開發請用另一個 clone，不要直接改正在跑的那個資料夾**）。
