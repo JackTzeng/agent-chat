@@ -415,7 +415,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.55.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.55.1'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1004,7 +1004,7 @@ const MODELS = {
     ['gemini-4-argon-high', 'Gemini 4 Argon（high，需方案支援）'], ['gemini-4-argon-medium', 'Gemini 4 Argon（medium，需方案支援）'],
   ],
   codex: [
-    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
+    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦，需 Codex 0.177 以上）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
     ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-6.1-terra', 'GPT-6.1 Terra'],
     ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna'],
     ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
@@ -2762,7 +2762,7 @@ async function openCliStatus(tab) {
       const st = !e.installed ? '❌ 找不到這個 CLI（沒安裝，或路徑沒設定）' : `${CLI_ICON[l.state] || '❔'} ${esc(l.detail || '無法判斷')}${l.email ? '｜' + esc(l.email) : ''}${l.org ? '｜' + esc(l.org) : ''}`;
       const lr = l.lastRun ? `<small>最近一次成員執行：${l.lastRun.ok ? '✅ 正常' : '⚠️ ' + esc(l.lastRun.err || '失敗')}・${fmtTime(l.lastRun.at)}</small>` : '';
       const help = e.installed && l.state !== 'ok' ? `<small>👉 ${esc(e.loginHelp)}</small>` : '';
-      return `<div class="hn-item"><div class="grow"><b>${esc(e.name)}</b> <span class="cli-ver">${e.version ? esc(e.version) : e.installed ? '版本不明' : ''}</span><div>${st}</div>${l.source ? ` <small>（依據：${esc(l.source)}）</small>` : ''}${lr}${help}</div></div>`;
+      return `<div class="hn-item"><div class="grow"><b>${esc(e.name)}</b> <span class="cli-ver">${e.version ? esc(e.version) : e.installed ? '版本不明' : ''}</span>${e.bin ? `<div><small>📍 ${esc(e.bin)}</small></div>` : ''}<div>${st}</div>${l.source ? ` <small>（依據：${esc(l.source)}）</small>` : ''}${lr}${help}</div></div>`;
     }).join('') + '<p class="help">登入要在這台電腦的 PowerShell 做（網頁無法替你登入）；登入後按「🔄 重新檢查」。</p>';
   } else {
     const srv = (list) => list.length ? list.map((x) => `<span class="cli-chip" title="${esc(x.detail || '')}">${CLI_ICON[x.status] || '❔'} ${esc(x.name)}</span>`).join(' ') : '<small>（沒有設定 MCP）</small>';

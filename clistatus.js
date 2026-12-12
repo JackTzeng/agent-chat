@@ -125,6 +125,7 @@ function create(ctx) {
   async function checkClaude(bin, cwds) {
     const e = { engine: 'claude', name: 'Claude Code', installed: !!bin, version: null, login: null, mcp: [], loginHelp: '在 PowerShell 執行 claude，依畫面登入（或在 claude 裡輸入 /login）' };
     if (!bin) return e;
+    e.bin = bin; // 實際呼叫的執行檔（電腦上有兩份時，看得出 Agent Chat 用的是哪一份）
     e.version = await version(bin);
     // 不跑 `claude auth status`：舊版沒有這個子指令，可能被當成一句提示送出、用掉額度。改讀設定檔＋最近一次執行
     e.login = claudeConfigLogin() || { state: 'unknown', detail: '無法判斷（設定檔裡找不到登入資料）' };
@@ -141,6 +142,7 @@ function create(ctx) {
   async function checkCodex(bin) {
     const e = { engine: 'codex', name: 'Codex', installed: !!bin, version: null, login: null, mcp: [], loginHelp: '在 PowerShell 執行 codex login' };
     if (!bin) return e;
+    e.bin = bin; // 實際呼叫的執行檔（電腦上有兩份時，看得出 Agent Chat 用的是哪一份）
     e.version = await version(bin);
     const a = await ctx.run(bin, ['login', 'status'], { timeoutMs: 20000 });
     e.login = parseCodexLogin(a.out + '\n' + a.err);
@@ -157,6 +159,7 @@ function create(ctx) {
   async function checkAgy(bin) {
     const e = { engine: 'agy', name: 'Google agy', installed: !!bin, version: null, login: null, mcp: [], loginHelp: '在 PowerShell 執行 agy，用 Google 帳號登入一次' };
     if (!bin) return e;
+    e.bin = bin; // 實際呼叫的執行檔（電腦上有兩份時，看得出 Agent Chat 用的是哪一份）
     e.version = await version(bin);
     // agy 沒有確認過的「查登入狀態」指令：用最近一次成員執行的結果判斷
     const s = ctx.seen().agy;

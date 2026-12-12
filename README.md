@@ -99,8 +99,9 @@ AGENT_ALLOWED_ROOTS=C:\EM_reports_copy
 |---|---|---|
 | claude | `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-fable-5-2`，或簡寫 `opus`、`sonnet` | `low`、`medium`、`high`、`xhigh`、`max` |
 | codex | `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna` | `low`、`medium`、`high`、`xhigh`、`max` |
-
 | agy | `gemini-3.8-flash-high`（免費方案可用）、`gemini-3.8-flash-medium` 等；`gemini-4-argon-*` 需方案支援（以 `agy models` 為準；模型代號已包含強度，也可再用 `effort`） | `low`、`medium`、`high`、`xhigh`、`max`（依模型） |
+
+> `gpt-6.3-astra` 要 Codex CLI 0.177 以上（`codex --version` 查版本，`npm install -g @openai/codex@latest` 更新）。版本太舊會出現「model is not supported when using Codex with a ChatGPT account」；🧰 CLI 狀態頁看得到 Agent Chat 實際用的是哪一份 codex。
 
 - 強度越高，想得越久，也越耗用量額度
 - 能用哪些模型取決於你的訂閱方案；填了方案不支援的模型，聊天室會顯示錯誤訊息
