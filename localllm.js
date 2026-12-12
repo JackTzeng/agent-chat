@@ -67,8 +67,14 @@ function buildMessages({ system, history = [], user, llm }) {
     if (last && last.role === m.role) last.content += '\n\n' + content; else hist.push({ role: m.role, content });
   }
   // 上一則沒有回覆（被插話、緊急打斷、出錯）：併進這一則，模型才知道原本在問什麼
-  if (hist.length && hist[hist.length - 1].role === 'user') { const prev = hist.pop(), merged = { role: 'user', content: prev.content + '\n\n' + cur.content };
-    const u2 = (sys.content ? cost(sys) : 0) + cost(merged); if (u2 <= budget) { cur.content = merged.content; used = u2; } }
+  // （專案暫停後重新送的是同一句：不重複）
+  if (hist.length && hist[hist.length - 1].role === 'user') {
+    const prev = hist.pop();
+    if (prev.content !== cur.content) {
+      const merged = { role: 'user', content: prev.content + '\n\n' + cur.content }, u2 = (sys.content ? cost(sys) : 0) + cost(merged);
+      if (u2 <= budget) { cur.content = merged.content; used = u2; }
+    }
+  }
   const keep = [];
   for (let i = hist.length - 1; i >= 0; i--) {
     const c = cost(hist[i]);
@@ -151,7 +157,7 @@ function start({ agent, messages, info = {}, env = process.env, error = '' }) {
   let base;
   try { base = checkBaseUrl(L.baseUrl, env); } catch (e) { setImmediate(() => fail('⛔ ' + e.message)); return p; }
   ticket = acquire(laneKey(base));
-  if (!ticket.started) setImmediate(() => { if (!closed) out({ t: 'wait', n: ticket.position() }); });
+  if (!ticket.started) out({ t: 'wait', n: ticket.position() }); // 同步寫：一定排在 'go' 前面
   ticket.ready.then(() => {
     if (closed) return;
     out({ t: 'go' });

@@ -1396,7 +1396,7 @@ function startRun(agent, userText, opts = {}) {
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
       if (rec && opts.via !== 'timer') rec.restart.push({ agentId: agent.id, text: userText,
-        opts: { taskId: opts.taskId, stageId: opts.stageId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, hops: opts.hops, via: opts.via, tg: opts.tg } });
+        opts: { taskId: opts.taskId, stageId: opts.stageId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, hops: opts.hops, via: opts.via, tg: opts.tg, ...(isLocal && opts.from ? { from: opts.from } : {}) } });
       saveState();
       pump();
       return;
@@ -1419,7 +1419,7 @@ function startRun(agent, userText, opts = {}) {
         return;
       }
       startRun(agentById(agent.id) || agent, run.interrupt.text,
-        { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: run.interrupt.via, interject: true, timerId: opts.timerId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust });
+        { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: run.interrupt.via, interject: true, timerId: opts.timerId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, ...(isLocal && opts.from ? { from: opts.from } : {}) }); // 🖥 本地 LLM：插話後的回覆一樣交還原本派工的同事
       pump();
       return;
     }
@@ -2812,6 +2812,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/upload' && req.method === 'POST') {
       const agent = agentById(url.searchParams.get('agent'));
       if (!agent) return send(res, 404, { error: '找不到成員' });
+      if (agent.engine === localllm.ENGINE) return send(res, 400, { error: '本地 LLM 成員只做文字對話，看不到檔案或圖片' });
       let name = path.basename(String(url.searchParams.get('name') || 'file')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(-120) || 'file';
       if (/^\.+$/.test(name)) name = 'file';
       const chunks = []; let size = 0, tooBig = false;

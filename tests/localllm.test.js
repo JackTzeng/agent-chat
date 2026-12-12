@@ -80,6 +80,8 @@ test('組 messages：從最舊的對話開始裁、從 user 開始、同角色�
   // 最後一則 user 沒有回覆（被插話、緊急打斷）：併進這一則，原本的問題不會不見
   const m = llm.buildMessages({ system: 's', history: [{ role: 'user', content: 'A' }, { role: 'user', content: 'B' }, { role: 'assistant', content: 'C' }, { role: 'user', content: 'D' }], user: 'E', llm: {} });
   assert.deepEqual(m.messages.map((x) => x.content), ['s', 'A\n\nB', 'C', 'D\n\nE']);
+  const same = llm.buildMessages({ system: 's', history: [{ role: 'user', content: 'D' }], user: 'D', llm: {} });
+  assert.deepEqual(same.messages.map((x) => x.content), ['s', 'D']);
   // 同一台伺服器不同寫法排同一個隊
   assert.equal(llm.laneKey('http://localhost:8080/v1'), llm.laneKey('http://127.0.0.1:8080/v1'));
   assert.notEqual(llm.laneKey('http://127.0.0.1:8081/v1'), llm.laneKey('http://127.0.0.1:8080/v1'));
@@ -218,6 +220,10 @@ test('伺服器：本地 LLM 成員只對話、不收動作行、回覆交還派
   assert.ok(back);
   const toRole = f.seen[f.seen.length - 1];
   assert.match(toRole.messages[toRole.messages.length - 1].content, /導演指示/);
+
+  // 看不到檔案：不收附件
+  const up = await fetch(base + '/api/upload?agent=' + id + '&name=a.png', { method: 'POST', headers: { Cookie: cookie }, body: 'x' });
+  assert.equal(up.status, 400); assert.match((await up.json()).error, /看不到檔案/);
 
   // 不能當工作流程負責人、不能交辦任務
   const wf = { name: 'x', stages: [{ id: 's1', name: '演出', owner: id, goal: 'g' }] };

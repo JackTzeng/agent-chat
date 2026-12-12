@@ -114,6 +114,7 @@ async function saveAttachments(cl, msg, agent) {
   if (Array.isArray(msg.photo) && msg.photo.length) items.push({ id: msg.photo[msg.photo.length - 1].file_id, name: '', size: msg.photo[msg.photo.length - 1].file_size });
   if (msg.document) items.push({ id: msg.document.file_id, name: String(msg.document.file_name || ''), size: msg.document.file_size });
   if (!items.length) return [];
+  if (agent && agent.engine === 'openai') throw new Error('本地 LLM 成員只做文字對話，看不到檔案或圖片'); // 存了它也讀不到
   const dir = path.join(agent.cwd, 'attachments');
   fs.mkdirSync(dir, { recursive: true });
   const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
