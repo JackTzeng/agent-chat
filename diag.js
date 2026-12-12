@@ -50,7 +50,7 @@ exports.create = function create(ctx) {
       if (a.telegram && a.telegram.botToken) list.push(a.telegram.botToken);
       for (const v of Object.values(a.env || {})) list.push(String(v));
     }
-    for (const k of ['ACCESS_TOKEN', 'TELEGRAM_BOT_TOKEN']) if (process.env[k]) list.push(process.env[k]);
+    for (const k of ['ACCESS_TOKEN', 'TELEGRAM_BOT_TOKEN', 'LOCAL_LLM_KEY']) if (process.env[k]) list.push(process.env[k]);
     return list.filter((v) => typeof v === 'string' && v.length >= 6);
   }
   function redact(s) {

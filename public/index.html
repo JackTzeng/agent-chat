@@ -1201,8 +1201,8 @@ async function openAgentForm(id, teamId) {
       <div class="field full">
         <label class="opt"><input type="checkbox" id="f_standalone" ${a.standalone ? 'checked' : ''}> 🧍 獨立成員（不進工作流程）</label>
         <span class="help">訊息直接交給它處理、直接回覆：不建立任務、不交接、不需要核准，也不會被其他成員 @ 轉交。適合記帳員這種常駐助手。</span>
-        <div class="tpl" style="margin-top:6px">${ROLES.map((t, i) => t.kind === 'team' ? '' : `<button type="button" data-tpl="${i}" title="${esc(t.file)}">${esc(t.button)}</button>`).join('')}</div>
-        <span class="help">範本來自 <code>templates/roles</code> 的 .md 檔；想自訂就把 .md 複製到 <code>data/roles</code> 再修改（同檔名會取代內建的，更新程式也不會被蓋掉）。</span>
+        <div class="tpl nollm" style="margin-top:6px">${ROLES.map((t, i) => t.kind === 'team' ? '' : `<button type="button" data-tpl="${i}" title="${esc(t.file)}">${esc(t.button)}</button>`).join('')}</div>
+        <span class="help nollm">範本來自 <code>templates/roles</code> 的 .md 檔；想自訂就把 .md 複製到 <code>data/roles</code> 再修改（同檔名會取代內建的，更新程式也不會被蓋掉）。</span>
       </div>
       <div class="field full">
         <label>📡 通訊管道</label>
@@ -1429,7 +1429,7 @@ async function openAgentForm(id, teamId) {
     btn.disabled = true; out.style.color = ''; out.textContent = '連線中…';
     try {
       const r = await api('/api/local-llm/test', { method: 'POST', body: JSON.stringify({ baseUrl: $('f_llm_url').value }) });
-      if (r.models && r.models.length) { MODELS.openai = r.models.map((m) => [m, m]); const keep = modelSel.value === '' ? '' : $('f_model').value || r.models[0]; buildModels(keep); }
+      if (r.models && r.models.length) { MODELS.openai = r.models.map((m) => [m, m]); buildModels($('f_model').value || r.models[0]); } // 還沒填模型就用伺服器回報的
       out.style.color = r.ok ? 'var(--ok, #16a34a)' : 'var(--err)';
       out.textContent = r.ok ? '✅ 連上了（' + (r.health || 'ok') + '）' + (r.models && r.models.length ? '｜模型：' + r.models.join('、') : '') + (r.queue && r.queue.busy ? '｜正在回覆別人，另有 ' + r.queue.waiting + ' 個排隊' : '') : (r.error || '❌ 連不上');
     } catch (e) { out.style.color = 'var(--err)'; out.textContent = '❌ ' + e.message; }
@@ -1456,7 +1456,7 @@ async function openAgentForm(id, teamId) {
     if (t.persona) $('f_persona').value = t.persona.replace(/\{name\}/g, name);
     if (t.kind !== 'team') {
       if (t.standalone !== undefined) $('f_standalone').checked = !!t.standalone;
-      if (t.engine && DEFAULT_MODEL[t.engine]) { engineSel.value = t.engine; syncEngine(true); buildModels(t.model || DEFAULT_MODEL[t.engine]); }
+      if (t.engine && t.engine in DEFAULT_MODEL) { engineSel.value = t.engine; syncEngine(true); buildModels(t.model || DEFAULT_MODEL[t.engine]); }
       if (t.perm) $('f_perm').value = t.perm;
       if (t.cwd) $('f_cwd').value = t.cwd;
       $('f_pfile').value = t.personaFile || ''; $('f_tools').value = t.tools || ''; $('f_allow').value = t.allow || ''; $('f_tgprefix').value = t.tgPrefix || '';

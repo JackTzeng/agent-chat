@@ -77,8 +77,18 @@ test('組 messages：從最舊的對話開始裁、從 user 開始、同角色�
   assert.match(r.messages[r.messages.length - 2].content, /回答39/); // 留下的是最新的
   for (let i = 2; i < r.messages.length; i++) assert.notEqual(r.messages[i].role, r.messages[i - 1].role);
   // 上一輪出錯沒有回覆（連續兩則 user）：合併；最後一則 user 沒有回覆的不帶
+  // 最後一則 user 沒有回覆（被插話、緊急打斷）：併進這一則，原本的問題不會不見
   const m = llm.buildMessages({ system: 's', history: [{ role: 'user', content: 'A' }, { role: 'user', content: 'B' }, { role: 'assistant', content: 'C' }, { role: 'user', content: 'D' }], user: 'E', llm: {} });
-  assert.deepEqual(m.messages.map((x) => x.content), ['s', 'A\n\nB', 'C', 'E']);
+  assert.deepEqual(m.messages.map((x) => x.content), ['s', 'A\n\nB', 'C', 'D\n\nE']);
+  // 同一台伺服器不同寫法排同一個隊
+  assert.equal(llm.laneKey('http://localhost:8080/v1'), llm.laneKey('http://127.0.0.1:8080/v1'));
+  assert.notEqual(llm.laneKey('http://127.0.0.1:8081/v1'), llm.laneKey('http://127.0.0.1:8080/v1'));
+  // proctree 遇到本地 LLM 的請求：只取消，不碰任何程序
+  const proctree = require('../proctree');
+  const p = llm.start({ agent: { llm: { baseUrl: 'http://127.0.0.1:9/v1' } }, messages: [], error: 'x' });
+  proctree.track(p); assert.ok(proctree.live.has(p));
+  assert.equal(proctree.killTree(p, { spawn: () => { throw new Error('不能開 taskkill'); }, platform: 'win32' }), true);
+  assert.equal(p.exitCode, 143);
   assert.throws(() => llm.buildMessages({ system: '長'.repeat(6000), user: 'x', llm: { contextLimit: 8192, max_tokens: 300 } }), (e) => e.code === 'TOO_LONG' && /超過/.test(e.message));
 });
 
@@ -176,12 +186,13 @@ test('伺服器：本地 LLM 成員只對話、不收動作行、回覆交還派
 
   const url = 'http://127.0.0.1:' + lport + '/v1';
   await assert.rejects(api('/api/agents', 'POST', { name: 'X', engine: 'openai', llm: { baseUrl: 'http://10.0.0.5:8080/v1' } }), /LOCAL_LLM_HOSTS/);
-  const { id } = await api('/api/agents', 'POST', { name: '角色A', engine: 'openai', model: 'taiwan-rp-8b', role: '劇中人', persona: '你是騎士，PERSONA-MARK', team: 'main',
+  const { id } = await api('/api/agents', 'POST', { name: '角色A', engine: 'openai', model: 'taiwan-rp-8b', role: 'PM 劇中人', persona: '你是騎士，PERSONA-MARK', team: 'main',
     llm: { baseUrl: url, max_tokens: 200 }, modules: ['brief'], extraDirs: [], takeTurns: true, canInterrupt: true, permissionMode: 'auto' });
   const conf = (await api('/api/config')).agents.find((a) => a.id === id);
   assert.equal(conf.llm.baseUrl, url); assert.equal(conf.llm.max_tokens, 200);
   assert.ok(!conf.modules && !conf.takeTurns && !conf.canInterrupt && !conf.permissionMode, JSON.stringify(conf));
   assert.equal((await api('/api/local-llm/test', 'POST', { baseUrl: url })).ok, true);
+  assert.equal((await api('/api/agents')).find((a) => a.id === id).canInterrupt, false, '角色寫 PM 也不能【緊急】插話');
 
   // 直接對話：system 只有身分與人設；第二輪帶上一輪的對話
   await api('/api/chat/' + id, 'POST', { text: '你好' });

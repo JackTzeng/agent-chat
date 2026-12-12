@@ -197,7 +197,7 @@ const LOCAL_UNUSED = ['modules', 'brief', 'todoKeeper', 'skillReviewer', 'freshE
 const stripLocal = (a) => { const o = { ...a }; for (const k of LOCAL_UNUSED) delete o[k]; return o; };
 const prepAgent = (a) => {
   try {
-    if (a.engine === localllm.ENGINE) { a = stripLocal(a); localllm.checkBaseUrl(localllm.settings(a).baseUrl); }
+    if (a.engine === localllm.ENGINE) { a = stripLocal(a); localllm.checkBaseUrl(localllm.settings(a).baseUrl); return { ...a, cwd: path.resolve(ROOT, 'workspace') }; } // 不用工作資料夾
     const cwd = security.assertAllowedDir(a.cwd || './workspace');
     security.checkAgent({ ...a, cwd });
     fs.mkdirSync(cwd, { recursive: true });
@@ -566,8 +566,8 @@ function recentFeedback(n = 20) {
 function logExchange(agent, inText, outText) {
   if (!agent) return;
   const ts = Date.now();
-  if (inText) appendHistory(agent.id, { role: 'user', text: inText, via: 'line', ts });
-  if (outText) appendHistory(agent.id, { role: 'assistant', segments: [{ type: 'text', text: outText }], meta: '系統直接回覆（沒有叫用 AI）', ts });
+  if (inText) appendHistory(agent.id, { role: 'user', text: inText, via: 'line', sys: true, ts });
+  if (outText) appendHistory(agent.id, { role: 'assistant', segments: [{ type: 'text', text: outText }], meta: '系統直接回覆（沒有叫用 AI）', sys: true, ts });
   broadcast({ agentId: agent.id, kind: 'history' });
 }
 function personaFileText(agent) {
@@ -823,7 +823,7 @@ const mustWait = (agent) => runs.has(agent.id) || !!turnBlocker(agent);
 // 防止互相打斷：同一位對象在冷卻時間內只會被插話一次，也不能反過來插話剛插話過自己的人。冷卻時間 0 分鐘＝整個功能關閉。
 const URGENT_RE = /【緊急】/;
 const urgentCooldownMs = () => { const m = CONFIG.urgentCooldownMin; return (m === undefined || m === null || m === '' ? 5 : Math.max(0, Number(m) || 0)) * 60000; };
-const canUrgent = (a) => !!a && !a.standalone && (a.canInterrupt !== undefined ? !!a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || ''));
+const canUrgent = (a) => !!a && !a.standalone && a.engine !== 'openai' && (a.canInterrupt !== undefined ? !!a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || ''));
 const urgentHint = (agent) => canUrgent(agent) && urgentCooldownMs() > 0
   ? '【緊急派工】你被授權可以中斷正在工作的同事：在派給他的訊息裡寫「【緊急】」，他會立刻暫停手上的事先處理你的訊息，處理完再回頭做原本的工作。' +
     '只有「方向改變、或他正在做的事會擋住別人／做白工」才用；一般派工不要寫，會排隊等他做完這一輪。同一位同事 ' + urgentCooldownMs() / 60000 + ' 分鐘內只能被緊急插話一次。'
@@ -1189,7 +1189,7 @@ function localSystem(agent) {
 // 同一個對話範圍的對話紀錄（不含任務的），由舊到新；裁切交給 localllm.buildMessages
 function localHistory(agent, opts) {
   const scope = opts.scope || null;
-  return loadHistory(agent.id).filter((m) => (m.scope || null) === scope && !m.taskId).slice(-200).map((m) => (m.role === 'user'
+  return loadHistory(agent.id).filter((m) => (m.scope || null) === scope && !m.taskId && !m.sys).slice(-200).map((m) => (m.role === 'user'
     ? { role: 'user', content: m.text || '' }
     : { role: 'assistant', content: (m.segments || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n\n') }));
 }
@@ -1337,6 +1337,7 @@ function startRun(agent, userText, opts = {}) {
       c.at = Date.now();
       return;
     }
+    if (e.kind === 'queued') { run.queuedLocal = !!e.on; run.lastActivity = Date.now(); return; } // 🖥 排隊中／輪到了
     if (e.kind === 'partial') { // 🖥 本地 LLM 的串流片段：只推給網頁顯示（最多每 0.3 秒一次），最後完整的回覆才記進對話紀錄
       run.partial = (run.partial || '') + e.text;
       const now = Date.now();
@@ -1664,6 +1665,7 @@ setInterval(() => {
   const limit = stallMinutes() * 60000, now = Date.now();
   for (const [id, run] of runs) {
     if (run.stalled || now - run.lastActivity < limit) continue;
+    if (run.queuedLocal) continue; // 🖥 本地 LLM 還在排隊等同一台伺服器：不是卡住
     run.stalled = true;
     const a = agentById(id);
     const tail = decodeOutput(run.stderr).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
@@ -2011,7 +2013,7 @@ function cleanAgent(input, existingId) {
     model: str(input.model, 80),
     effort: str(input.effort),
     // 沒填工作資料夾：用所屬小組的資料夾，沒有就用 ./workspace
-    cwd: security.assertAllowedDir(str(input.cwd, 300) || (!input.standalone && (teamById(String(input.team || '')) ||
+    cwd: input.engine === 'openai' ? security.assertAllowedDir('./workspace') : security.assertAllowedDir(str(input.cwd, 300) || (!input.standalone && (teamById(String(input.team || '')) ||
       teamById((CONFIG.agents.find((x) => x.id === existingId) || {}).team) || CONFIG.teams[0] || {}).cwd) || './workspace'),
     persona: str(input.persona, 8000),
   };
@@ -3105,7 +3107,7 @@ async function refCtx(agent, text, meta = {}) {
 const todoBook = todoLib.create({ config: CONFIG, saveConfig: () => saveConfig(), sourceProfile: (n, agent) => { const t = sourceProfileText(n, agent && agent.id); return t ? todoLib.parseSourceProfile(t.text) : null; } });
 // 🔒 送出 LINE 前的密鑰檢查（leakguard.js）：Agent Chat 的密鑰＋這台電腦上 CLI 的登入檔（LEAKGUARD_FILES 可換，測試用；分號分隔）
 const leakGuard = require('./leakguard').create({
-  secrets: () => { const C = CONFIG, l = [...secretList(), process.env.ACCESS_TOKEN];
+  secrets: () => { const C = CONFIG, l = [...secretList(), process.env.ACCESS_TOKEN, process.env.LOCAL_LLM_KEY];
     for (const a of C.agents || []) { if (a.telegram && a.telegram.botToken) l.push(a.telegram.botToken); for (const [k, v] of Object.entries(a.env || {})) if (/(TOKEN|SECRET|PASSWORD|PASSWD|KEY)$/i.test(k)) l.push(String(v)); }
     return l.filter((v) => typeof v === 'string'); },
   ...(process.env.LEAKGUARD_FILES != null ? { files: process.env.LEAKGUARD_FILES.split(';').filter(Boolean) } : {}),

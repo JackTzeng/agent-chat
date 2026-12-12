@@ -66,7 +66,9 @@ function buildMessages({ system, history = [], user, llm }) {
     const last = hist[hist.length - 1];
     if (last && last.role === m.role) last.content += '\n\n' + content; else hist.push({ role: m.role, content });
   }
-  if (hist.length && hist[hist.length - 1].role === 'user') hist.pop(); // 上一則問題沒有回覆：和這一則接不起來，不帶
+  // 上一則沒有回覆（被插話、緊急打斷、出錯）：併進這一則，模型才知道原本在問什麼
+  if (hist.length && hist[hist.length - 1].role === 'user') { const prev = hist.pop(), merged = { role: 'user', content: prev.content + '\n\n' + cur.content };
+    const u2 = (sys.content ? cost(sys) : 0) + cost(merged); if (u2 <= budget) { cur.content = merged.content; used = u2; } }
   const keep = [];
   for (let i = hist.length - 1; i >= 0; i--) {
     const c = cost(hist[i]);
@@ -93,6 +95,8 @@ function acquire(key) {
   if (!L.busy) { L.busy = true; t.started = true; t.go(); } else L.wait.push(t);
   return t;
 }
+// 同一台伺服器不同寫法（localhost／127.0.0.1／::1）排同一個隊
+const laneKey = (base) => { const u = new URL(base); const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase(); return u.protocol + '//' + (LOCAL_HOSTS.includes(h) ? '127.0.0.1' : h) + ':' + (u.port || (u.protocol === 'https:' ? 443 : 80)); };
 const laneInfo = (key) => { const L = lanes.get(key); return L ? { busy: L.busy, waiting: L.wait.length } : { busy: false, waiting: 0 }; };
 
 // ---------- HTTP ----------
@@ -146,10 +150,11 @@ function start({ agent, messages, info = {}, env = process.env, error = '' }) {
   if (error) { setImmediate(() => fail(error)); return p; } // 組不出請求（例如人設＋訊息就超過上限）：一樣走一輪的收尾，顯示原因
   let base;
   try { base = checkBaseUrl(L.baseUrl, env); } catch (e) { setImmediate(() => fail('⛔ ' + e.message)); return p; }
-  ticket = acquire(base);
+  ticket = acquire(laneKey(base));
   if (!ticket.started) setImmediate(() => { if (!closed) out({ t: 'wait', n: ticket.position() }); });
   ticket.ready.then(() => {
     if (closed) return;
+    out({ t: 'go' });
     const body = JSON.stringify({ model: agent.model || 'local', messages, stream: true, temperature: L.temperature, top_p: L.top_p, repeat_penalty: L.repeat_penalty, max_tokens: L.max_tokens });
     const secs = L.timeoutSec;
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { try { req.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })); } catch {} }, secs * 1000); };
@@ -217,7 +222,8 @@ function start({ agent, messages, info = {}, env = process.env, error = '' }) {
 // server.js 的 emit 介面
 function makeParser() {
   return (ev, emit) => {
-    if (ev.t === 'wait') emit({ kind: 'tool', text: '⏳ 同一台本地模型伺服器正在回覆別人，排第 ' + ev.n + ' 個' });
+    if (ev.t === 'wait') { emit({ kind: 'queued', on: true }); emit({ kind: 'tool', text: '⏳ 同一台本地模型伺服器正在回覆別人，排第 ' + ev.n + ' 個' }); }
+    else if (ev.t === 'go') emit({ kind: 'queued', on: false });
     else if (ev.t === 'delta') emit({ kind: 'partial', text: ev.text });
     else if (ev.t === 'text') emit({ kind: 'text', text: ev.text });
     else if (ev.t === 'note') emit({ kind: 'tool', text: ev.text });
@@ -250,10 +256,10 @@ async function probe(baseUrl, env = process.env, timeoutMs = 5000) {
   const models = m.json && Array.isArray(m.json.data) ? m.json.data.map((x) => String((x && x.id) || '')).filter(Boolean).slice(0, 20) : [];
   const hs = h.json && h.json.status ? String(h.json.status) : h.status ? 'HTTP ' + h.status : '';
   const healthy = h.status === 200 || (!h.status && m.status === 200);
-  const busy = laneInfo(base);
+  const busy = laneInfo(laneKey(base));
   return { ok: healthy, base, health: hs || (h.error ? '沒有 /health' : ''), models,
     error: healthy ? '' : h.status === 503 ? '伺服器還在載入模型（503）' : h.status ? '健康檢查回 ' + h.status + '：' + (h.text || '') : friendlyError(h.error, base, timeoutMs / 1000),
     queue: busy };
 }
 
-module.exports = { ENGINE, DEFAULTS, RANGE, SAFETY, allowedHosts, checkBaseUrl, clean, settings, isLocal, estTokens, buildMessages, acquire, laneInfo, start, makeParser, probe, friendlyError, httpError };
+module.exports = { ENGINE, DEFAULTS, RANGE, SAFETY, allowedHosts, checkBaseUrl, clean, settings, isLocal, estTokens, buildMessages, acquire, laneInfo, laneKey, start, makeParser, probe, friendlyError, httpError };
