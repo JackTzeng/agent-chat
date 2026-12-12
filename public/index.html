@@ -967,7 +967,7 @@ const MODELS = {
     ['gemini-4-argon-high', 'Gemini 4 Argon（high，需方案支援）'], ['gemini-4-argon-medium', 'Gemini 4 Argon（medium，需方案支援）'],
   ],
   codex: [
-    ['gpt-6.2-astra', 'GPT-6.2 Astra（旗艦）'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
+    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
     ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-6.1-terra', 'GPT-6.1 Terra'],
     ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna'],
     ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
@@ -2437,7 +2437,7 @@ async function openTodo() {
     <div class="ln-check" id="td_out"></div>
     <label class="opt" style="margin-top:8px"><input type="checkbox" id="td_email" ${T.email ? 'checked' : ''}> ✉️ 使用 email 提醒（每日提醒信）</label>
     <span class="help">關掉時：群組裡不會提到 email、「信箱 xxx」不收、這裡不顯示提醒信的按鈕與設定步驟。要真的停止寄信，還要在 Google Sheet 選單按「待辦機器人 → 移除每日提醒信」。</span>
-    <p class="help">LINE 群組怎麼用：成員勾「📋 待辦清單能力」（或套用「待辦管家」範本），再到「📡 通訊管道」→「💚 LINE」④ 把群組交給它並啟用群組。同事 <code>@待辦管家 週五前 完成校正紀錄</code> 就會登記；<code>@待辦管家 我的待辦</code>、<code>#12 完成</code>、<code>#12 延到下週一</code>。成員只能改自己負責的，<b>主管</b>才能指派給別人、改別人的期限、取消事項。</p>
+    <p class="help">LINE 群組怎麼用：成員套用「待辦管家」範本（會加好「📋 待辦清單」模組），再到「📡 通訊管道」→「💚 LINE」④ 把群組交給它並啟用群組。同事 <code>@待辦管家 週五前 完成校正紀錄</code> 就會登記；<code>@待辦管家 我的待辦</code>、<code>#12 完成</code>、<code>#12 延到下週一</code>。成員只能改自己負責的，<b>主管</b>才能指派給別人、改別人的期限、取消事項。</p>
     <p class="help">📊 <b>唯讀資料表</b>（例如別人的儀器設備表，只讀不改）：到成員設定的「📊 唯讀資料表」填一個名稱（例如「儀器」）並儲存，再打開它的「✏️ 設定檔」寫上網址與分頁（有範例可以套用）。建立這份待辦 Sheet 的 Gmail 要打得開那份表。（也可以改在這份 Sheet 的「設定」分頁登記：A 欄 <code>唯讀資料表：儀器</code>、B 欄網址、C 欄分頁，只有登記的表能被讀，比較嚴格。）</p>
     <p class="help">⚠️ 這份清單是「方便追蹤的輔助工具」，不是正式紀錄。Google Sheet 在你的 Gmail 帳號底下，同事的訊息會經過 LINE、Google（agy）；事項裡請不要放機密資料。</p>
     <div class="modal-actions"><span class="spacer"></span><button id="td_close">關閉</button></div>`);
@@ -2533,8 +2533,8 @@ async function openLine() {
     <div class="sk-row"><button id="ln_pair" ${L.configured ? '' : 'disabled'}>產生配對碼</button>${L.allowedCount ? '<button id="ln_unpair">清除所有配對</button>' : ''}
       ${L.pairing ? `<span class="ln-code">${esc(L.pairing.code)}</span><span class="help">把這 6 位數字傳給 LINE 上的 bot（${pairLeft} 分鐘內有效，只能用一次）</span>` : ''}</div>
     <h3 class="sk-h">④ LINE 群組</h3>
-    <p class="help" style="margin:0 0 6px">把這個 LINE bot 拉進部門群組（先在官方帳號設定裡打開「允許加入群組」），再把上面的<b>配對碼貼在群組裡</b>，群組就啟用了。之後大家 <b>@它</b> 說話，就交給下面選的成員回覆；這位成員如果有勾「📋 待辦清單能力」，就會幫大家登記、查詢 Google Sheet 的待辦，沒勾就是一般對話。<b>它只處理 @它（或開頭寫呼叫詞）的訊息</b>，群組裡其他聊天不會看、不會記；群組的對話會記在那位成員的對話框裡。</p>
-    <div class="sk-row"><b>群組交給：</b><select id="ln_gagent"><option value="">（不使用群組）</option>${members.map((a) => `<option value="${esc(a.id)}" ${a.id === (keep.ln_gagent !== undefined ? keep.ln_gagent : (L.groupAgentId || (members.find((x) => x.todoKeeper) || {}).id || '')) ? 'selected' : ''}>${esc(a.name)}（${esc(a.role || a.engine)}）</option>`).join('')}</select><button class="primary" id="ln_gsave">儲存群組設定</button><span class="help">${L.groupAgentName ? '目前：' + esc(L.groupAgentName) + (L.groupAgentTodo ? '（📋 待辦清單能力）' : '（一般對話）') : '⚠️ 還沒有成員負責群組'}</span></div>
+    <p class="help" style="margin:0 0 6px">把這個 LINE bot 拉進部門群組（先在官方帳號設定裡打開「允許加入群組」），再把上面的<b>配對碼貼在群組裡</b>，群組就啟用了。之後大家 <b>@它</b> 說話，就交給下面選的成員回覆；這位成員如果有「📋 待辦清單」模組，就會幫大家登記、查詢 Google Sheet 的待辦，沒勾就是一般對話。<b>它只處理 @它（或開頭寫呼叫詞）的訊息</b>，群組裡其他聊天不會看、不會記；群組的對話會記在那位成員的對話框裡。</p>
+    <div class="sk-row"><b>群組交給：</b><select id="ln_gagent"><option value="">（不使用群組）</option>${members.map((a) => `<option value="${esc(a.id)}" ${a.id === (keep.ln_gagent !== undefined ? keep.ln_gagent : (L.groupAgentId || (members.find((x) => (x.modules || []).includes('todo')) || {}).id || '')) ? 'selected' : ''}>${esc(a.name)}（${esc(a.role || a.engine)}）</option>`).join('')}</select><button class="primary" id="ln_gsave">儲存群組設定</button><span class="help">${L.groupAgentName ? '目前：' + esc(L.groupAgentName) + (L.groupAgentTodo ? '（📋 待辦清單模組）' : '（一般對話）') : '⚠️ 還沒有成員負責群組'}</span></div>
     ${L.groupRisk && (L.groupRisk.block || L.groupRisk.warn) ? `<div class="sk-bad">🔒 ${esc(L.groupRisk.block ? '群組已停用：' + L.groupRisk.block + '。請換成唯讀的成員。' : L.groupRisk.warn)}${!L.groupRisk.block && L.groupAgentEffId && /程式資料夾裡/.test(L.groupRisk.warn) ? ' <button id="ln_movesafe">📦 一鍵搬到安全資料夾</button>' : ''}</div>` : ''}
     <div class="sk-row"><b>呼叫詞：</b><input id="ln_gwords" value="${esc(keep.ln_gwords !== undefined ? keep.ln_gwords : L.groupWords || '')}" placeholder="選填，例如：待辦、小幫手（用頓號分隔）" style="flex:1;min-width:180px"><span class="help">訊息開頭寫這些字也算叫它（成員名稱本來就算）；@ 選不到 bot 時很好用。</span></div>
     <div class="sk-row"><span>已啟用 ${L.groups} 個群組${L.groups ? '' : '（還沒有）'}</span>${L.groups ? '<button id="ln_cgroups">清除群組</button>' : ''}<button class="primary" id="ln_todo">📋 待辦清單（Google Sheet）設定…</button></div>
@@ -2981,6 +2981,7 @@ async function openSourceForm(name, { onSaved, agentId } = {}) {
     <div class="fgrid">
       <div class="field"><label>名稱（成員設定與人設裡用這個名字）</label><input id="sf_name" value="${esc(name || '')}" maxlength="20" placeholder="例如：儀器"></div>
       <div class="field"><label>標題列（選填）</label><input id="sf_hdr" type="number" min="0" max="50" value="${esc(String(f.headerRow || ''))}" placeholder="自動判斷"><span class="help">標題在第幾列；空白＝系統自己找（跳過上面的大標）</span></div>
+      <div class="field"><label>最多附幾列（選填）</label><input id="sf_rows" type="number" min="1" max="1000" value="${esc(String(f.maxRows || ''))}" placeholder="40"><span class="help">沒寫「整理」的表：問題篩出的列最多附幾列給成員（空白＝40；60 列以內的表照舊整張附上）。每多 100 列，每則訊息大約多 5,000～10,000 tokens</span></div>
       <div class="field full"><label>網址（瀏覽器上方那串；Google 試算表或雲端硬碟上的 Excel 檔都可以）</label><input id="sf_url" value="${esc(f.url || '')}" placeholder="https://docs.google.com/spreadsheets/d/…"></div>
       <div class="field full"><label>分頁（一行一個；留空＝第一個分頁）</label>
         <textarea id="sf_tabs" rows="4" placeholder="照試算表下方分頁標籤上的字，一行一個，不用加引號&#10;報告上想換個名字可以寫：三廠OOS = 三廠+OOS（+ 表示名稱同時含這些字，有好幾頁時自動挑今年的）">${esc(tabLines(f.tabs))}</textarea></div>
@@ -3011,7 +3012,7 @@ async function openSourceForm(name, { onSaved, agentId } = {}) {
     try { await api('/api/sources/' + encodeURIComponent(name) + q, { method: 'DELETE' }); toast('已刪除'); closeModal2(); if (onSaved) onSaved(null); } catch (e) { toast(e.message); }
   };
   $('sf_save').onclick = async () => {
-    const form = { url: $('sf_url').value.trim(), tabs: tabs(), headerRow: parseInt($('sf_hdr').value, 10) || 0, rules: $('sf_rules').value };
+    const form = { url: $('sf_url').value.trim(), tabs: tabs(), headerRow: parseInt($('sf_hdr').value, 10) || 0, maxRows: parseInt($('sf_rows').value, 10) || 0, rules: $('sf_rules').value };
     try {
       const r = await api('/api/sources/form' + q, { method: 'PUT', body: JSON.stringify({ name: $('sf_name').value.trim(), oldName: name || '', form }) });
       toast('✅ 已儲存資料表「' + r.name + '」'); closeModal2(); if (onSaved) onSaved(r.name);

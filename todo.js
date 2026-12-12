@@ -100,7 +100,58 @@ function cellText(v, n) {
 }
 // 預設 300 字（跟 Apps Script、Excel 讀到的上限一樣）；規則段落寫「每格字數」可以改小（例如很寬的表，省額度）
 const CELL_DEFAULT = 300;
+// 一般查詢最多附幾列（篩完之後）：預設 40；資料表設定檔「最多列數:」（表單欄位）或規則段落可以改，上限 1000（跟讀表上限一樣）
+const ROWS_DEFAULT = 40, ROWS_MAX = 1000;
+const rowLimit = (v) => { const n = parseInt(v, 10); return n > 0 ? Math.min(ROWS_MAX, n) : 0; };
 const cellLimit = (prof) => { const n = parseInt(prof && prof.cellChars, 10); return n > 0 ? Math.min(1000, n) : CELL_DEFAULT; };
+// 一般查詢挑「跟這則訊息相關的列」：先從訊息找出「條件」，再挑出**全部條件都符合**的列（AND），篩完才由呼叫的人套筆數上限；沒有同時符合的就是 0 筆，不會退回「任一條件」
+// 條件＝訊息裡在表中找得到的詞：英數字詞（3 字以上，例如編號、CART）、中文片段（2～8 字，取最長的，「歐美嘉」對得到「歐美嘉股份有限公司」）
+// 比對＝不分大小寫，多行的格子整格一起比；中文「包含」就算，英數字詞要整個字相符（CART ≠ McCarthy）；同一列不同格各自符合也算
+// 不算條件（noise）：表名、「附上時機」的字、「列出」的欄名、查詢用語（查詢、幫我查…）、頭尾是虛字的片段（「的物」「嘉的」）；中文片段在欄位標題裡也不算（「供應商」）
+// 用「&」（或 ＆、AND）分開寫的＝使用者明講的條件：每一段都一定算數，再常見也不略過；某一段在表裡找不到就是 0 筆
+// 沒用 & 時，出現在超過一半列的詞太常見、不當條件（回傳 dropped，讓模型知道）
+const CJK_RUN = /[\u3400-\u9fff\uf900-\ufaff]{2,}/g;
+const FILLER = new Set('的和跟與及或在查我幫請哪些嗎呢了要是給找把所都也還就這那個裡有'.split(''));
+const ASK_WORDS = ['查詢', '查找', '搜尋', '搜索', '查看', '查一下', '列出', '清單', '資料', '幫我', '請問', '哪些', '有哪', '多少', '所有', '全部'];
+function matchRows(H, R, text, noise = []) {
+  // 從網頁、聊天軟體貼過來的字可能帶 HTML 實體（「&amp;」）：先還原，否則「amp」會變成一個條件
+  const t = String(text || '').replace(/&(amp|lt|gt|quot|#39|#x27|nbsp);/gi, (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", nbsp: ' ' })[e.toLowerCase()]).toLowerCase().slice(0, 300);
+  const low = R.map((r) => r.map((v) => String(v == null ? '' : v).toLowerCase()));
+  const skip = [...noise, ...ASK_WORDS].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+  const heads = H.map((x) => String(x || '').toLowerCase()).filter(Boolean);
+  const isCjk = (g) => /[\u3400-\u9fff]/.test(g);
+  const rowsOf = new Map();
+  // 英數字詞要整個字相符（前後不是英數字）：CART 不會對到 McCarthy、Cartridge；中文片段照舊「包含」
+  const hasIn = (g) => { if (isCjk(g)) return (x) => x.includes(g); const re = new RegExp('(?<![a-z0-9])' + g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9])'); return (x) => re.test(x); };
+  const rowsFor = (g) => { if (!rowsOf.has(g)) { const rows = [], f = hasIn(g); low.forEach((cells, k) => { if (cells.some(f)) rows.push(k); }); rowsOf.set(g, rows); } return rowsOf.get(g); };
+  // 一段文字裡的候選詞（在表裡找得到、不是雜訊），只留最長的
+  const candidates = (part) => {
+    const c = [];
+    const tryTerm = (g) => { if (!g || c.includes(g) || skip.some((x) => x.includes(g)) || (isCjk(g) && heads.some((x) => x.includes(g)))) return; if (rowsFor(g).length) c.push(g); };
+    for (const w of part.match(/[a-z0-9][a-z0-9._-]{2,}/g) || []) tryTerm(w.replace(/[._-]+$/, ''));
+    for (const run of part.match(CJK_RUN) || []) for (let n = Math.min(8, run.length); n >= 2; n--) for (let i = 0; i + n <= run.length; i++) {
+      const g = run.slice(i, i + n); if (!FILLER.has(g[0]) && !FILLER.has(g[g.length - 1])) tryTerm(g);
+    }
+    return c.filter((g) => !c.some((o) => o !== g && o.includes(g)));
+  };
+  const parts = t.split(/\s*(?:[&＆]+|\band\b)\s*/).map((x) => x.trim()).filter(Boolean);
+  const explicit = parts.length > 1, limit = Math.max(3, Math.ceil(R.length * 0.5));
+  const terms = [], dropped = [];
+  for (const part of explicit ? parts : [t]) {
+    const c = candidates(part);
+    if (explicit && !c.length) { // 明講的條件在表裡找不到：照實算 0 筆（顯示這段文字，去掉查詢用語）
+      let label = part; for (const w of skip) if (w) label = label.split(w).join(' ');
+      label = label.replace(/[的\s?？!！。，,]+/g, ' ').trim();
+      if (label) terms.push(label);
+      continue;
+    }
+    for (const g of c) { if (!explicit && rowsFor(g).length > limit) dropped.push(g); else if (!terms.includes(g)) terms.push(g); }
+  }
+  if (!terms.length) return { rows: [], terms: [], counts: [], dropped };
+  let pick = rowsFor(terms[0]);
+  for (const g of terms.slice(1)) { const s2 = new Set(rowsFor(g)); pick = pick.filter((k) => s2.has(k)); }
+  return { rows: pick.map((k) => R[k]), terms, counts: terms.map((g) => rowsFor(g).length), dropped };
+}
 function sourceSummary(src, text, now = Date.now(), prof = null) {
   const H = src.headers || [], R = src.rows || [];
   const cell = (r, i) => cellText(r[i], cellLimit(prof));
@@ -121,13 +172,24 @@ function sourceSummary(src, text, now = Date.now(), prof = null) {
     out.push('依「' + safe(H[c], 20) + '」整理（系統已用今天的日期算好，直接照這裡回答，不要自己重算）：',
       '已逾期 ' + b.late.length + ' 筆：', ...list(b.late), '7 天內到期 ' + b.d7.length + ' 筆：', ...list(b.d7), '8～30 天內到期 ' + b.d30.length + ' 筆：', ...list(b.d30));
   }
-  if (!dueCols.length) out.push('（找不到到期日欄位：標題要含「到期」「期限」「效期」「下次」之一，而且內容是日期）');
-  // 相關的列：訊息裡提到的設備名稱、編號（或訊息裡的英數字詞出現在某一格）
-  const t = String(text || '').toLowerCase(), words = (t.match(/[a-z0-9][a-z0-9._-]{1,}/g) || []);
-  const rel = R.filter((r) => r.some((v) => { const x = String(v || '').trim().toLowerCase(); return (x.length >= 2 && t.includes(x)) || (x && words.some((w) => w.length >= 3 && x.includes(w))); })).slice(0, 15);
-  const fmtRow = (r) => '- ' + H.map((h, i) => (String(r[i] || '').trim() ? safe(h, 12) + '=' + cell(r, i) : '')).filter(Boolean).join('｜');
+  if (!dueCols.length && !hasRules(prof)) out.push('（找不到到期日欄位：標題要含「到期」「期限」「效期」「下次」之一，而且內容是日期）');
+  // 相關的列：系統先依訊息裡的名稱、編號篩出全部條件都符合的列（中文也比對，見 matchRows），只附這些列
+  // 規則段落寫了「列出」就只放那幾欄（省額度）；沒寫就放全部欄位
+  const cols = prof && (prof.columns || []).length ? prof.columns.map((c) => ({ label: c.label, idx: [...new Set(c.parts.map((x) => colIndex(x, H)))].filter((i) => i >= 0 && i < H.length) })).filter((c) => c.idx.length) : [];
+  const fmtRow = cols.length
+    ? (r) => '- ' + cols.map((c) => { const v = c.idx.map((i) => cell(r, i)).filter(Boolean).join(' / '); return v ? safe(c.label, 12) + '=' + v : ''; }).filter(Boolean).join('｜')
+    : (r) => '- ' + H.map((h, i) => (String(r[i] || '').trim() ? safe(h, 12) + '=' + cell(r, i) : '')).filter(Boolean).join('｜');
   if (R.length <= 60) out.push('全部資料：', ...R.map(fmtRow));
-  else if (rel.length) out.push('跟這則訊息相關的列：', ...rel.map(fmtRow));
+  else {
+    const noise = [src.name, ...((prof && prof.keywords) || []).filter((k) => k !== '*'), ...((prof && prof.columns) || []).map((c) => c.label)];
+    const MAX = rowLimit(prof && prof.maxRows) || ROWS_DEFAULT, m = matchRows(H, R, text, noise), rel = m.rows;
+    const cond = m.terms.map((g, k) => '「' + safe(g, 20) + '」' + m.counts[k] + ' 筆').join('、');
+    if (rel.length) out.push('跟這則訊息相關的列：系統從全部 ' + R.length + ' 筆裡篩出' + (m.terms.length > 1 ? '同時符合 ' + m.terms.length + ' 個條件（' + cond + '）' : '符合「' + safe(m.terms[0], 20) + '」') + '的共 ' + rel.length + ' 筆' +
+      (rel.length > MAX ? '，下面只附前 ' + MAX + ' 筆（其餘 ' + (rel.length - MAX) + ' 筆沒附，回答時要說明總共 ' + rel.length + ' 筆）' : '，全部附在下面') + '：', ...rel.slice(0, MAX).map(fmtRow));
+    else if (m.terms.length) out.push('（這份表有 ' + R.length + ' 筆，太多不全附。系統用這則訊息的條件篩過：' + cond + '，同時符合全部條件的是 0 筆，所以沒有附任何一列。請如實告訴使用者沒有符合的資料，以及各條件各有幾筆，不要用別的列代替、也不要猜。）');
+    else out.push('（這份表有 ' + R.length + ' 筆，太多不全附；系統在表裡找不到這則訊息提到的名稱或編號，所以沒有附任何一列。請如實告訴使用者「表裡找不到」，並請對方給更完整的名稱、編號或換個說法，不要說系統沒附資料、也不要猜。）');
+    if (m.dropped.length) out.push('（「' + m.dropped.map((g) => safe(g, 20)).join('」「') + '」在表裡出現在超過一半的列，太常見，系統沒拿來篩選。使用者如果要用它篩，請他用「&」分開寫條件，例如「A & B」。）');
+  }
   return out.join('\n');
 }
 
@@ -160,6 +222,7 @@ function parseSourceProfile(text) {
     else if (/^(不算結案日|notClosedDate)$/i.test(k)) p.notCloseKeys = v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean);
     else if (/^(期限欄|deadline)$/i.test(k)) p.deadline = v;
     else if (/^(標題列|headerRow)$/i.test(k)) p.headerRow = parseInt(v, 10) || 0;
+    else if (/^(最多列數|maxRows)$/i.test(k)) p.maxRows = rowLimit(v);
     else if (/^(關鍵字|keywords?)$/i.test(k)) p.keywords = v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean);
     else if (/^(分組名稱|group)$/i.test(k)) p.groupLabel = v;
     else if (/^(範圍|windows)$/i.test(k)) p.windows = v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean);
@@ -285,10 +348,11 @@ function renderSourceMd(f) {
   const tabs = (f.tabs || []).map((t) => ({ label: one(t.label).replace(/^[「『"]|[」』"]$/g, ''), spec: one(t.spec || t.label).replace(/^[「『"]|[」』"]$/g, '') })).filter((t) => t.spec);
   if (tabs.length) L.push('分頁: ' + tabs.map((t) => (t.label && t.label !== t.spec ? t.label + ' = ' + t.spec : t.spec)).join(', '));
   if (parseInt(f.headerRow, 10) > 0) L.push('標題列: ' + parseInt(f.headerRow, 10));
+  if (rowLimit(f.maxRows)) L.push('最多列數: ' + rowLimit(f.maxRows));
   L.push('---', String(f.rules != null ? f.rules : f.note || '').trim());
   return L.join('\n').trim() + '\n';
 }
-function formFromProfile(p) { return p ? { url: p.url || p.urlRaw || '', tabs: p.tabList || [], headerRow: p.headerRow || 0, rules: rulesBodyFromProfile(p) } : null; }
+function formFromProfile(p) { return p ? { url: p.url || p.urlRaw || '', tabs: p.tabList || [], headerRow: p.headerRow || 0, maxRows: p.maxRows || 0, rules: rulesBodyFromProfile(p) } : null; }
 // 設定檔裡的規則 → 表單上顯示的文字（不含「## 資料表：」標題）
 function rulesBodyFromProfile(p) { return hasRules(p) ? rulesSectionFromProfile('x', p).split('\n').slice(1).join('\n') : ''; }
 const hasRules = (p) => !!(p && (p.due || p.mode || (p.columns || []).length || (p.keywords || []).length || String(p.rules || '').trim()));
@@ -319,13 +383,14 @@ const stripSourceSections = (persona) => parseSourceSections(persona).persona;
 function parseRuleLines(lines) {
   const r = { columns: [], windows: [], text: [] };
   for (const raw of lines) {
-    const kv = /^\s*(整理|列出|附上時機|標題列|每格字數)\s*[:：]\s*(.*)$/.exec(raw);
+    const kv = /^\s*(整理|列出|附上時機|標題列|每格字數|最多列數)\s*[:：]\s*(.*)$/.exec(raw);
     if (!kv) { r.text.push(raw); continue; }
     const v = kv[2].trim();
     if (kv[1] === '列出') { for (const c of v.split(/[,，、]+/).map((x) => x.trim()).filter(Boolean)) { const [label, spec] = c.includes('=') ? c.split('=').map((x) => x.trim()) : [c, c]; r.columns.push({ label, parts: spec.split('+').map((x) => x.trim()).filter(Boolean) }); } }
     else if (kv[1] === '附上時機') r.keywords = list(v);
     else if (kv[1] === '標題列') r.headerRow = parseInt(v, 10) || 0;
     else if (kv[1] === '每格字數') r.cellChars = parseInt(v, 10) || undefined;
+    else if (kv[1] === '最多列數') r.maxRows = rowLimit(v) || undefined;
     else {
       const parts = v.split(/[｜|]/).map((x) => x.trim()).filter(Boolean), kind = parts.shift() || '';
       const f = {}; for (const p of parts) { const m = /^([^=＝]+?)\s*[=＝]\s*(.*)$/.exec(p); if (m) f[m[1].trim()] = m[2].trim(); }
@@ -353,6 +418,8 @@ function rulesSectionFromProfile(name, p) {
 function mergeProfile(conn, rule) { return { ...(conn || {}), ...(rule || {}), url: conn && conn.url, tabs: conn && conn.tabs, tabList: conn && conn.tabList, headerRow: (rule && rule.headerRow) || (conn && conn.headerRow) || 0 }; }
 
 // 這則訊息跟這份表有沒有關係：提到表的名稱或關鍵字才附。設定檔「關鍵字: *」＝每則都附；沒寫就用模式的預設
+// 一位成員最多用幾張唯讀資料表（每則訊息只附「附上時機」對到的，所以多登記幾張不會變貴）
+const MAX_SOURCES = 10;
 const DEFAULT_KEYWORDS = {
   due: ['設備', '儀器', '校驗', '校正', '到期', '逾期', '保養', '效期', '過期', '下次'],
   open: ['未結', '結案', '案件', 'CAPA', 'OOS', 'INC', 'DE', 'CC', '偏差', '異常', '變更', '追蹤', '巡檢'],
@@ -497,13 +564,14 @@ function create(ctx) {
     const names = agent ? agent.dataSources || [] : agentOrNames || [];
     const own = agent ? parseSourceSections(agent.persona).rules : new Map();
     const out = [], skipped = [];
-    for (const n of names.slice(0, 5)) {
+    for (const n of names.slice(0, MAX_SOURCES)) {
       const conn = ctx.sourceProfile ? ctx.sourceProfile(n, agent) : null;
       const prof = mergeProfile(conn, own.get(n) || (hasRules(conn) ? conn : null));
       if (!sourceRelevant(n, prof, text)) { skipped.push(n); continue; }
       try { const src = await readSource(n, agent); out.push(prof.mode === 'open' ? openCasesSummary(src, prof, text, now) : prof.due ? profileSummary(src, prof, text, now) : sourceSummary(src, text, now, prof) + (prof.rules ? '\n【這份表的回答規則】\n' + prof.rules : '')); }
       catch (e) { out.push('【唯讀資料表：' + safe(n, 20) + '】系統現在讀不到（' + short(e.message, 120) + '）。請如實告訴使用者，不要猜。'); }
     }
+    if (names.length > MAX_SOURCES) out.push('（唯讀資料表超過 ' + MAX_SOURCES + ' 張，' + names.slice(MAX_SOURCES).map((x) => safe(x, 20)).join('、') + ' 沒有讀。被問到這幾張時請如實說系統沒附，請管理員減少這位成員的資料表。）');
     if (skipped.length) out.push('（另有唯讀資料表：' + skipped.map((x) => safe(x, 20)).join('、') + '；這則訊息沒提到相關的事，所以沒附。被問到時系統會自動附上，你不用去找。）');
     return out.join('\n\n');
   }
@@ -630,4 +698,4 @@ function webOwner(line) {
 }
 const WEB_OWNER = { userId: 'web', name: '管理員', role: '主管' };
 
-module.exports = { create, mineSection, webOwner, rulesBodyFromProfile, urlProblem, WEB_OWNER, parseReply, normDate, fmtDue, canonOwner, safe, MAX_ACTIONS, claimsWrite, sourceSummary, parseSourceProfile, profileSummary, openCasesSummary, sourceRelevant, renderSourceMd, formFromProfile, parseSourceSections, stripSourceSections, rulesSectionFromProfile, mergeProfile, hasRules };
+module.exports = { create, MAX_SOURCES, mineSection, webOwner, rulesBodyFromProfile, urlProblem, WEB_OWNER, parseReply, normDate, fmtDue, canonOwner, safe, MAX_ACTIONS, claimsWrite, sourceSummary, parseSourceProfile, profileSummary, openCasesSummary, sourceRelevant, renderSourceMd, formFromProfile, parseSourceSections, stripSourceSections, rulesSectionFromProfile, mergeProfile, hasRules };

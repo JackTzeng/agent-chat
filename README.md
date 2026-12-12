@@ -98,7 +98,7 @@ AGENT_ALLOWED_ROOTS=C:\EM_reports_copy
 | engine | model 範例 | effort 可用值 |
 |---|---|---|
 | claude | `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-fable-5-2`，或簡寫 `opus`、`sonnet` | `low`、`medium`、`high`、`xhigh`、`max` |
-| codex | `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna` | `low`、`medium`、`high`、`xhigh`、`max` |
+| codex | `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna` | `low`、`medium`、`high`、`xhigh`、`max` |
 
 | agy | `gemini-3.8-flash-high`（免費方案可用）、`gemini-3.8-flash-medium` 等；`gemini-4-argon-*` 需方案支援（以 `agy models` 為準；模型代號已包含強度，也可再用 `effort`） | `low`、`medium`、`high`、`xhigh`、`max`（依模型） |
 
@@ -599,6 +599,8 @@ PM（被授權的成員）在派工訊息裡寫 **【緊急】**，正在工作�
 3. 存好就生效（只屬於這位成員，別的成員看不到；存在 `data/members/<成員 id>/sources/`）
 
 開頭幾行是給系統的計算指令（`整理: 到期`／`整理: 未結案`、`列出`、`附上時機`），系統先把日期算好、把未結案挑出來，算得準又省額度；其餘文字給 AI。`附上時機` 沒寫時：有整理方式的用預設關鍵字，沒有的每則都附。全部存在 `data/sources/名稱.md`（兩條 `---` 之間是怎麼讀，後面是判讀規則）。某位成員要用不同規則，才在他的人設另寫一段 `## 資料表：名稱`，那位成員改用自己的。規則只在附上那張表時才一起附，不會每輪都送。
+
+沒寫「整理」的表（一般查詢）超過 60 列時，系統先依問題篩列：問題裡在表中找得到的名稱、編號都算條件，**全部都符合**的列才附；用 `&` 分開寫（例如「騰達行 & CART」）的條件一定算數。篩完預設最多附 40 列，可在資料表編輯畫面的「最多附幾列」改（設定檔 `最多列數: 500`，上限 1000）。
 
 建立待辦 Sheet 的 Gmail 要打得開那份表（檢視者即可）；讀表透過待辦 Sheet 的 Apps Script（1.0.9 會列出所有分頁名稱）。
 
