@@ -10,8 +10,10 @@ const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 
 const ENGINE = 'openai';
-const DEFAULTS = { baseUrl: 'http://127.0.0.1:8080/v1', temperature: 0.8, top_p: 0.9, repeat_penalty: 1.1, max_tokens: 300, timeoutSec: 300, contextLimit: 8192 };
-const RANGE = { temperature: [0, 2], top_p: [0, 1], repeat_penalty: [0.5, 2], max_tokens: [16, 8192], timeoutSec: [10, 3600], contextLimit: [1024, 1048576] };
+// refsTokens：附加資料（文件資料夾、資料表）最多佔幾 token
+const DEFAULTS = { baseUrl: 'http://127.0.0.1:8080/v1', temperature: 0.8, top_p: 0.9, repeat_penalty: 1.1, max_tokens: 300, timeoutSec: 300, contextLimit: 8192, refsTokens: 1500 };
+const RANGE = { temperature: [0, 2], top_p: [0, 1], repeat_penalty: [0.5, 2], max_tokens: [16, 8192], timeoutSec: [10, 3600], contextLimit: [1024, 1048576], refsTokens: [0, 100000] };
+const RECENT_KEEP = 6; // 附加資料不能擠掉的最近對話（3 來 3 往）
 const SAFETY = 500; // 估算 token 的安全邊際
 const LOCAL_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 
@@ -31,7 +33,7 @@ const num = (v, k) => { const n = Number(v); if (v === '' || v == null || !Numbe
 function clean(input = {}, env = process.env) {
   const o = { baseUrl: checkBaseUrl(input.baseUrl, env) };
   for (const k of Object.keys(RANGE)) o[k] = num(input[k], k);
-  o.max_tokens = Math.round(o.max_tokens); o.timeoutSec = Math.round(o.timeoutSec); o.contextLimit = Math.round(o.contextLimit);
+  o.max_tokens = Math.round(o.max_tokens); o.timeoutSec = Math.round(o.timeoutSec); o.contextLimit = Math.round(o.contextLimit); o.refsTokens = Math.round(o.refsTokens);
   if (o.max_tokens + SAFETY + 200 > o.contextLimit) throw new Error('回覆長度上限（max_tokens）太大：context 上限 ' + o.contextLimit + ' 至少要比它多 ' + (SAFETY + 200));
   return o;
 }
@@ -47,11 +49,24 @@ function estTokens(s) {
 
 // 組 messages：system、最近的對話（user／assistant 交替）、這一則。超過 context 從最舊的對話開始裁。
 // history：[{ role: 'user'|'assistant', content }]，由舊到新
-function buildMessages({ system, history = [], user, llm }) {
+// refs：系統附的參考資料（文件資料夾、資料表），接在人設後面；已經用 refsBudget() 控制過長度
+function buildMessages({ system, refs = '', history = [], user, llm }) {
+  if (refs) { // 附加資料不能擠掉最近的對話：附了之後留下的對話比不附少（且少於 RECENT_KEEP 則）就不附
+    const base = buildMessages({ system, history, user, llm });
+    let withRefs = null;
+    try { withRefs = buildMessages0({ system, refs, history, user, llm }); } catch {}
+    const kept = (r) => r.messages.length - 1 - (r.messages[0].role === 'system' ? 1 : 0);
+    if (!withRefs || kept(withRefs) < Math.min(kept(base), RECENT_KEEP)) return { ...base, refsDropped: true };
+    return withRefs;
+  }
+  return buildMessages0({ system, history, user, llm });
+}
+function buildMessages0({ system, refs = '', history = [], user, llm }) {
   const L = { ...DEFAULTS, ...(llm || {}) };
   const budget = L.contextLimit - L.max_tokens - SAFETY;
   const cost = (m) => estTokens(m.content) + 4;
-  const sys = { role: 'system', content: String(system || '').trim() };
+  const sys = { role: 'system', content: [String(system || '').trim(), String(refs || '').trim()].filter(Boolean).join('\n\n') };
+  if (refs && cost(sys) + estTokens(user) + 4 > budget) throw new Error('refs too long'); // 保險：附加資料放不下就不附（由 buildMessages 改成不附）
   const cur = { role: 'user', content: String(user || '').trim() };
   let used = (sys.content ? cost(sys) : 0) + cost(cur);
   if (used > budget) {
@@ -83,6 +98,15 @@ function buildMessages({ system, history = [], user, llm }) {
   }
   while (keep.length && keep[0].role !== 'user') { used -= cost(keep[0]); keep.shift(); } // 一定從 user 開始
   return { messages: [...(sys.content ? [sys] : []), ...keep, cur], dropped: hist.length - keep.length, tokens: used, budget };
+}
+
+// 附加資料能用幾 token：不超過 refsTokens，也要留下人設、這一則、最近 3 輪對話的空間（附加資料不能擠掉最近的對話）
+function refsBudget({ system, history = [], user, llm }) {
+  const L = { ...DEFAULTS, ...(llm || {}) };
+  const budget = L.contextLimit - L.max_tokens - SAFETY;
+  const cost = (s) => estTokens(s) + 4;
+  const recent = history.filter((m) => String(m.content || '').trim()).slice(-RECENT_KEEP).reduce((a, m) => a + cost(m.content), 0);
+  return Math.max(0, Math.min(L.refsTokens, budget - cost(system) - cost(user) - recent - 8));
 }
 
 // ---------- 同一個伺服器一次只送一個請求 ----------
@@ -134,7 +158,8 @@ function httpError(status, text, L) {
 
 // 一輪對話：回傳一個長得像子程式的物件（stdout 一行一個 JSON 事件、close(code)、kill()）
 // 事件：{ t: 'wait', n } 排隊中、{ t: 'delta', text } 片段、{ t: 'text', text } 完整回覆、{ t: 'error', text }、{ t: 'done', meta, stats, ctx }
-function start({ agent, messages, info = {}, env = process.env, error = '' }) {
+// prepare：非同步組請求（例如先查文件資料夾）→ { messages, dropped, tokens, notes } 或丟錯；在排隊之前做，不佔伺服器
+function start({ agent, messages, info = {}, env = process.env, error = '', prepare = null }) {
   const p = new EventEmitter();
   p.virtual = true; p.pid = undefined; p.exitCode = null;
   p.stdout = new PassThrough(); p.stderr = new PassThrough(); p.stdin = new PassThrough();
@@ -156,9 +181,23 @@ function start({ agent, messages, info = {}, env = process.env, error = '' }) {
   if (error) { setImmediate(() => fail(error)); return p; } // 組不出請求（例如人設＋訊息就超過上限）：一樣走一輪的收尾，顯示原因
   let base;
   try { base = checkBaseUrl(L.baseUrl, env); } catch (e) { setImmediate(() => fail('⛔ ' + e.message)); return p; }
-  ticket = acquire(laneKey(base));
-  if (!ticket.started) out({ t: 'wait', n: ticket.position() }); // 同步寫：一定排在 'go' 前面
-  ticket.ready.then(() => {
+  const queue = () => {
+    if (closed) return;
+    ticket = acquire(laneKey(base));
+    if (!ticket.started) out({ t: 'wait', n: ticket.position() }); // 同步寫：一定排在 'go' 前面
+    ticket.ready.then(send);
+  };
+  if (prepare) {
+    setImmediate(async () => {
+      let r; try { r = await prepare(); } catch (e) { return fail('📏 ' + e.message); }
+      if (closed) return;
+      messages = r.messages; info = { ...info, dropped: r.dropped, tokens: r.tokens };
+      for (const n of r.notes || []) out({ t: 'note', text: n });
+      queue();
+    });
+  } else queue();
+  return p;
+  function send() {
     if (closed) return;
     out({ t: 'go' });
     const body = JSON.stringify({ model: agent.model || 'local', messages, stream: true, temperature: L.temperature, top_p: L.top_p, repeat_penalty: L.repeat_penalty, max_tokens: L.max_tokens });
@@ -221,8 +260,7 @@ function start({ agent, messages, info = {}, env = process.env, error = '' }) {
       });
     });
     req.end(body);
-  });
-  return p;
+  }
 }
 
 // server.js 的 emit 介面
@@ -268,4 +306,4 @@ async function probe(baseUrl, env = process.env, timeoutMs = 5000) {
     queue: busy };
 }
 
-module.exports = { ENGINE, DEFAULTS, RANGE, SAFETY, allowedHosts, checkBaseUrl, clean, settings, isLocal, estTokens, buildMessages, acquire, laneInfo, laneKey, start, makeParser, probe, friendlyError, httpError };
+module.exports = { ENGINE, DEFAULTS, RANGE, SAFETY, RECENT_KEEP, allowedHosts, checkBaseUrl, clean, settings, isLocal, estTokens, buildMessages, refsBudget, acquire, laneInfo, laneKey, start, makeParser, probe, friendlyError, httpError };

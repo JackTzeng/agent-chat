@@ -416,7 +416,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.56.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.57.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1054,13 +1054,15 @@ let ROLES = [];
 // on(a)＝這位成員目前有沒有開；bot＝某種 bot 專用（不出現在「加入模組」選單，只能由職務範本或成員 .md 設定檔開啟）；standalone＝只限獨立成員；keep(a)＝還有內容時不能直接移除
 const LOCAL_MODULES = [
   { k: 'data', icon: '📊', name: '資料表、文件資料夾、工具', input: 'f_mod_data', first: true, on: (a) => (a.dataSources || []).length > 0 || (a.docFolders || []).length > 0,
-    desc: '別人的 Google 試算表／Excel、本機文件資料夾（依問題附段落）、可以申請執行的本機工具。都只屬於這位成員。' },
+    desc: '別人的 Google 試算表／Excel、本機文件資料夾（依問題附段落）、可以申請執行的本機工具。都只屬於這位成員。',
+    llmName: '資料表、文件資料夾', llmDesc: '系統依每一則的問題查資料表／文件資料夾，把相關段落附給它（不超過上面的「附加資料上限」）。都只屬於這位成員。' },
   { k: 'maint', icon: '🔧', name: '維運（照顧其他成員）', input: 'f_mod_maint', on: (a) => (a.maintains || []).length > 0,
     desc: '勾選它負責照顧的成員：系統會附上那些成員的設定檔、錯誤回報、最近紀錄；它想改設定檔只能提出修改提案，<b>一定要你核准</b>才寫入。' },
   { k: 'after', icon: '⚙️', name: '每輪結束後執行（沙箱外）', input: 'f_mod_after', on: (a) => !!(a.afterTurn && a.afterTurn.command), standalone: true,
     desc: '成員每一輪結束後，由 Agent Chat 在沙箱外執行指定的指令（例如把資料同步到雲端）。只限獨立成員。' },
   { k: 'pfile', icon: '📄', name: '角色設定檔（工作資料夾裡的 .md）', input: 'f_mod_pfile', on: (a) => !!a.personaFile, standalone: true,
-    desc: '每一輪重新讀取工作資料夾裡的一份人設檔，改檔案下一句就生效。只限獨立成員（例如記帳員）。' },
+    desc: '每一輪重新讀取工作資料夾裡的一份人設檔，改檔案下一句就生效。只限獨立成員（例如記帳員）。',
+    llmName: '角色設定檔（.md 完整路徑）', llmDesc: '每一輪重新讀取一份人設檔，改檔案下一句就生效。請填完整路徑，資料夾要在「額外可以存取的資料夾」裡；最多佔 context 上限的一半。' },
   { k: 'env', icon: '🔑', name: '成員專屬環境變數', input: 'f_mod_env', on: (a) => Object.keys(a.env || {}).length > 0,
     desc: '只有這位成員看得到；不能覆蓋 PATH、金鑰之類的系統或敏感變數（也確保不會改走付費 API）。' },
 ];
@@ -1126,7 +1128,7 @@ async function openAgentForm(id, teamId) {
   const live = agentOf(id);
 
   const MODULES = memberModules();
-  const LLM_INFO = CFG.localLlm || {}, LLM_DEF = LLM_INFO.defaults || { baseUrl: 'http://127.0.0.1:8080/v1', temperature: 0.8, top_p: 0.9, repeat_penalty: 1.1, max_tokens: 300, contextLimit: 8192, timeoutSec: 300 };
+  const LLM_INFO = CFG.localLlm || {}, LLM_DEF = LLM_INFO.defaults || { baseUrl: 'http://127.0.0.1:8080/v1', temperature: 0.8, top_p: 0.9, repeat_penalty: 1.1, max_tokens: 300, contextLimit: 8192, timeoutSec: 300, refsTokens: 1500 };
   const LLM = { ...LLM_DEF, ...(a.llm || {}) };
   openModal(`
     <h2>${editing ? '⚙️ 編輯成員' : '＋ 新增成員'}</h2>
@@ -1186,10 +1188,11 @@ async function openAgentForm(id, teamId) {
           <label>重複懲罰 repeat_penalty<input id="f_llm_repeat_penalty" type="number" step="0.05" min="0.5" max="2" value="${esc(String(LLM.repeat_penalty))}"></label>
           <label>回覆長度上限 max_tokens<input id="f_llm_max_tokens" type="number" step="50" min="16" max="8192" value="${esc(String(LLM.max_tokens))}"></label>
           <label>context 上限（token）<input id="f_llm_contextLimit" type="number" step="1024" min="1024" value="${esc(String(LLM.contextLimit))}"></label>
+          <label>附加資料上限（token）<input id="f_llm_refsTokens" type="number" step="100" min="0" value="${esc(String(LLM.refsTokens))}" title="文件資料夾、資料表的段落最多佔多少；放不下就少附幾段，最近 3 輪對話一定留著"></label>
           <label>逾時（秒，沒有新輸出就停）<input id="f_llm_timeoutSec" type="number" step="30" min="10" max="3600" value="${esc(String(LLM.timeoutSec))}"></label>
         </div>
         <span class="help">只做文字對話：不讀寫檔、不執行指令，也不收任何動作行（排程、待辦、Skill…）。不自己轉交：同事派給它的事，回覆一律交還給那位同事。<br>
-        每一輪附上人設和最近的對話，超過 context 上限就從最舊的對話開始裁（context 上限請跟 llama-server 的 <code>-c</code> 一樣）。同一台伺服器一次只送一個請求，其他的排隊。<br>
+        每一輪附上人設、命中的文件資料夾／資料表段落（不超過「附加資料上限」，0＝不附）和最近的對話，超過 context 上限就先少附資料、再從最舊的對話開始裁（context 上限請跟 llama-server 的 <code>-c</code> 一樣）。同一台伺服器一次只送一個請求，其他的排隊。<br>
         位址只能是這台電腦（127.0.0.1／localhost）${(LLM_INFO.hosts || []).length > 3 ? '，或 local-settings.txt 的 LOCAL_LLM_HOSTS：' + esc(LLM_INFO.hosts.slice(3).join('、')) : '；區網的位址要先寫進 local-settings.txt 的 <code>LOCAL_LLM_HOSTS</code>'}。llama-server 有設 <code>--api-key</code> 的話，把同一個值寫進 <code>LOCAL_LLM_KEY</code>${LLM_INFO.hasKey ? '（已設定）' : ''}。</span>
       </div>
       <div class="field full agy-only" style="display:none">
@@ -1216,11 +1219,12 @@ async function openAgentForm(id, teamId) {
         <span class="help">同一小組的成員用同一個資料夾才能交接檔案（預設是小組的資料夾）；不同小組請分開。換資料夾後會開新的對話</span>
         ${editing && CFG.safeRoot && inAppDir(a.cwd || './workspace') ? `<div class="sk-row" style="margin-top:6px"><button type="button" id="f_movesafe">📦 一鍵搬到安全資料夾</button><span class="help">搬到 <code>${esc(CFG.safeRoot)}</code> 底下（程式資料夾外面，不跟存密鑰的設定檔放一起；會對外的成員建議搬）。原本的檔案會複製過去，舊資料夾保留。</span></div>` : ''}
       </div>
-      <div class="field full nollm">
+      <div class="field full">
         <label>額外可以存取的資料夾</label>
+        <span class="help llm-only" style="display:none">🖥 本地 LLM 自己讀不到檔案：這裡的資料夾只讓系統讀「文件資料夾」，一律唯讀。</span>
         <div id="f_dirs"></div>
         <div><button type="button" id="f_adddir">＋ 新增資料夾</button></div>
-        <span class="help">填完整路徑，例如 C:\\EM_reports_copy\\EM_DATA（在檔案總管對資料夾按右鍵「複製為路徑」再貼上）。
+        <span class="help nollm">填完整路徑，例如 C:\\EM_reports_copy\\EM_DATA（在檔案總管對資料夾按右鍵「複製為路徑」再貼上）。
           「唯讀」對 Codex 是沙箱強制擋下寫入；對 Claude 是明確規則要求不可修改。重要的原始資料建議只給唯讀，或先複製一份再給可讀寫。</span>
       </div>
       <div class="field full team-only">
@@ -1249,10 +1253,11 @@ async function openAgentForm(id, teamId) {
           : `<div class="help" style="margin:0 0 6px"><button type="button" id="f_md_on">📄 把行為設定集中到一份 .md</button> 人設、職責、唯讀資料表、勾選項目改用一份文字檔管理（記事本就能改，存檔幾秒內生效，不用更新 Agent Chat）。</div>`) : ''}
         <textarea id="f_persona" rows="7" placeholder="例如：你叫小安，是 QA。依 PLAN.md 的驗收標準實際測試，不通過就退回工程師……">${esc(a.persona || '')}</textarea>
       </div>
-      <div class="field full nollm">
+      <div class="field full">
         <label>🧩 模組（需要才加，沒加的不會出現）</label>
+        <span class="help llm-only" style="display:none">🖥 本地 LLM 只能加「系統先準備好資料」的模組：文件資料夾／資料表、角色設定檔、每則開新對話。需要它寫動作行的模組（待辦、工具、維運、Skill 審查）不開放。</span>
         <div id="f_mods">
-          ${MODULES.map((m) => `<div class="modcard" data-mod="${m.k}"><div class="modhead"><b>${m.icon} ${esc(m.name)}</b>${m.bot ? '<span class="modtag">' + esc(m.bot) + '</span>' : ''}<span class="spacer"></span><button type="button" data-modrm="${m.k}" title="從這位成員移除">✕ 移除</button></div><span class="help">${m.desc}</span></div>`).join('')}
+          ${MODULES.map((m) => `<div class="modcard" data-mod="${m.k}"><div class="modhead"><b class="modname">${m.icon} ${esc(m.name)}</b>${m.bot ? '<span class="modtag">' + esc(m.bot) + '</span>' : ''}<span class="spacer"></span><button type="button" data-modrm="${m.k}" title="從這位成員移除">✕ 移除</button></div><span class="help moddesc">${m.desc}</span></div>`).join('')}
           <span class="help" id="f_mods_empty">（目前沒有加入任何模組，這位成員就是一般對話）</span>
         </div>
         <div id="f_modbody_maint">
@@ -1274,11 +1279,11 @@ async function openAgentForm(id, teamId) {
             <label style="margin-top:10px;display:block">📚 這位成員的文件資料夾</label>
             <div id="f_doclist" class="tpl"></div>
             <div class="sk-row"><button type="button" id="f_doc_add">＋ 新增文件資料夾</button><span class="help">Agent Chat 用你的帳號唯讀讀資料夾裡的文件，依問題附相關段落給它。資料夾要先加在上面的「額外可以存取的資料夾」（唯讀即可）。</span></div>
-            <label style="margin-top:10px;display:block">🧩 這位成員的工具</label>
-            <div id="f_toollist" class="tpl"></div>
-            <div class="sk-row"><button type="button" id="f_tool_add">＋ 新增工具</button><span class="help">讓它申請執行本機工具（例如影片轉逐字稿），你核准後在背景跑、跑完通知它；適合一輪對話等不了的長時間工作。</span></div>
+            <label class="nollm" style="margin-top:10px;display:block">🧩 這位成員的工具</label>
+            <div id="f_toollist" class="tpl nollm"></div>
+            <div class="sk-row nollm"><button type="button" id="f_tool_add">＋ 新增工具</button><span class="help">讓它申請執行本機工具（例如影片轉逐字稿），你核准後在背景跑、跑完通知它；適合一輪對話等不了的長時間工作。</span></div>
         </div>
-        <div id="f_modbody_pfile"><input id="f_pfile" value="${esc(a.personaFile || '')}" placeholder="相對於工作資料夾，例如 ledger/agent/記帳員.md"></div>
+        <div id="f_modbody_pfile"><input id="f_pfile" value="${esc(a.personaFile || '')}" placeholder="相對於工作資料夾，例如 ledger/agent/記帳員.md"><span class="help llm-only" style="display:none">🖥 本地 LLM 沒有工作資料夾：請填完整路徑，例如 C:\\Users\\你\\bahamut\\角色\\艾琳.md（資料夾要在允許清單裡）。檔案太長會擠掉對話，建議 2,000 字以內。</span></div>
         <div id="f_modbody_env"><textarea id="f_env" rows="2" placeholder="名稱=值，一行一個，例如：LEDGER_SHEET_ID=1hPF…">${esc(Object.entries(a.env || {}).map(([k, v]) => k + '=' + v).join('\n'))}</textarea></div>
         <div style="display:none">${MODULES.map((m) => `<input type="checkbox" id="${m.input}" ${m.on(a) ? 'checked' : ''}>`).join('')}</div>
         <div class="sk-row" style="margin-top:6px"><select id="f_mod_pick"></select><span class="help">專用模組（例如部門助理的「待辦清單」）不在這個選單，由職務範本或成員的 .md 設定檔開啟。</span></div>
@@ -1336,7 +1341,7 @@ async function openAgentForm(id, teamId) {
   function renderDirs() {
     $('f_dirs').innerHTML = dirs.map((d, i) => `<div class="dirrow">
         <input data-dir="${i}" value="${esc(d.path)}" placeholder="C:\\資料夾\\完整路徑">
-        <select data-dmode="${i}"><option value="rw" ${d.mode !== 'ro' ? 'selected' : ''}>可讀寫</option><option value="ro" ${d.mode === 'ro' ? 'selected' : ''}>唯讀</option></select>
+        <select data-dmode="${i}" ${$('f_engine').value === 'openai' ? 'disabled title="本地 LLM 一律唯讀"' : ''}><option value="rw" ${d.mode !== 'ro' ? 'selected' : ''}>可讀寫</option><option value="ro" ${d.mode === 'ro' ? 'selected' : ''}>唯讀</option></select>
         <button type="button" data-drm="${i}" title="移除">✕</button></div>`).join('') || '<span class="help">目前只能存取工作資料夾。</span>';
     $('f_dirs').querySelectorAll('[data-dir]').forEach((x) => (x.oninput = () => { dirs[+x.dataset.dir].path = x.value.trim().replace(/^"|"$/g, ''); }));
     $('f_dirs').querySelectorAll('[data-dmode]').forEach((x) => (x.onchange = () => { dirs[+x.dataset.dmode].mode = x.value; }));
@@ -1401,28 +1406,32 @@ async function openAgentForm(id, teamId) {
     document.querySelectorAll('.claude-only').forEach((x) => (x.style.display = cl && !sa ? '' : 'none'));
   };
   // 🧩 模組：只顯示已加入的；「加入模組」選單只列通用、適用這位成員的
-  const modOk = (m) => !m.standalone || $('f_standalone').checked;
+  const modOk = (m) => engineSel.value === 'openai' ? ['data', 'pfile', 'fresh'].includes(m.k) : !m.standalone || $('f_standalone').checked; // 🖥 本地 LLM：只開放系統先準備好資料的模組
   document.querySelectorAll('[id^="f_modbody_"]').forEach((b) => { const card = document.querySelector('.modcard[data-mod="' + b.id.slice(10) + '"]'); if (card) card.appendChild(b); else b.remove(); });
+  const LLM_FRESH = { llmName: '每則訊息開新對話', llmDesc: '只帶最近 3 輪（6 則）對話，不會越聊越長；適合一問一答的角色。' };
+  const mName = (m) => { const x = m.k === 'fresh' ? LLM_FRESH : m; return engineSel.value === 'openai' && x.llmName ? x.llmName : m.name; };
   function renderMods() {
     let n = 0;
+    MODULES.forEach((m) => { const card = document.querySelector('.modcard[data-mod="' + m.k + '"]'), x = m.k === 'fresh' ? LLM_FRESH : m, llm = engineSel.value === 'openai' && x.llmName;
+      card.querySelector('.modname').textContent = m.icon + ' ' + (llm ? x.llmName : m.name); card.querySelector('.moddesc').innerHTML = llm ? x.llmDesc : m.desc; });
     MODULES.forEach((m) => { const on = $(m.input).checked && modOk(m); if (on) n++;
       document.querySelector('.modcard[data-mod="' + m.k + '"]').style.display = on ? '' : 'none'; });
     $('f_mods_empty').style.display = n ? 'none' : '';
     const can = MODULES.filter((m) => !m.bot && !$(m.input).checked && modOk(m));
-    $('f_mod_pick').innerHTML = '<option value="">＋ 加入模組…</option>' + can.map((m) => `<option value="${m.k}">${m.icon} ${esc(m.name)}</option>`).join('');
+    $('f_mod_pick').innerHTML = '<option value="">＋ 加入模組…</option>' + can.map((m) => `<option value="${m.k}">${m.icon} ${esc(mName(m))}</option>`).join('');
     $('f_mod_pick').style.display = can.length ? '' : 'none';
   }
   $('f_mod_pick').onchange = (e) => { const m = MODULES.find((x) => x.k === e.target.value); if (!m) return; $(m.input).checked = true; renderMods(); };
   document.querySelectorAll('[data-modrm]').forEach((b) => (b.onclick = () => {
     const m = MODULES.find((x) => x.k === b.dataset.modrm);
-    if (m.k === 'data' && Object.values(dataCnt).some((n) => n > 0)) { toast('這位成員還有資料表／文件資料夾／工具，先在卡片裡刪掉再移除'); return; }
+    if (m.k === 'data' && Object.entries(dataCnt).some(([k, n]) => n > 0 && !(k === 'tool' && engineSel.value === 'openai'))) { toast('這位成員還有資料表／文件資料夾／工具，先在卡片裡刪掉再移除'); return; }
     if (m.bot && !confirm('「' + m.name + '」是' + m.bot + '的模組，移除後只能用職務範本或 .md 設定檔再開啟。確定移除？')) return;
     $(m.input).checked = false; renderMods();
   }));
   renderMods();
   syncKind();
   $('f_standalone').onchange = () => { syncKind(); renderMods(); };
-  engineSel.onchange = () => { syncEngine(true); syncKind(); };
+  engineSel.onchange = () => { syncEngine(true); syncKind(); renderMods(); if (engineSel.value === 'openai') dirs.forEach((d) => (d.mode = 'ro')); renderDirs(); };
   // 🖥 測試連線：/health＋/v1/models；有模型名稱就放進模型選單
   $('f_llm_test').onclick = async () => {
     const btn = $('f_llm_test'), out = $('f_llm_res');
@@ -1542,8 +1551,9 @@ async function openAgentForm(id, teamId) {
     };
     if (engineSel.value === 'claude') body.permissionMode = $('f_perm').value; else if (engineSel.value === 'agy') body.agyAccess = $('f_perm').value; else if (engineSel.value === 'openai') {
       body.llm = { baseUrl: $('f_llm_url').value };
-      for (const k of ['temperature', 'top_p', 'repeat_penalty', 'max_tokens', 'contextLimit', 'timeoutSec']) body.llm[k] = $('f_llm_' + k).value;
-      body.effort = ''; body.extraDirs = []; body.modules = []; body.maintains = []; body.afterTurn = { command: '' };
+      for (const k of ['temperature', 'top_p', 'repeat_penalty', 'max_tokens', 'contextLimit', 'refsTokens', 'timeoutSec']) body.llm[k] = $('f_llm_' + k).value;
+      body.effort = ''; body.extraDirs = body.extraDirs.map((d) => ({ ...d, mode: 'ro' })); body.maintains = []; body.afterTurn = { command: '' };
+      body.modules = body.modules.filter((k) => k === 'fresh'); body.personaFile = $('f_mod_pfile').checked ? $('f_pfile').value : '';
     } else body.sandbox = $('f_perm').value;
     // 名稱若改了，人設裡的舊名字也一起換
     if (editing && editing.name && body.name.trim() && editing.name !== body.name.trim()) body.persona = body.persona.split(editing.name).join(body.name.trim());
