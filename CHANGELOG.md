@@ -1,5 +1,13 @@
 # 更新紀錄
 
+## v3.57.1（2026-12-13）
+🔧 **Codex 成員選 GPT-6.3 Astra 出錯的修正**
+- 原因：模型代號 `gpt-6.3-astra` 是對的，但這個模型要 **Codex CLI 0.177.3 以上**（模型清單標 `minimal_client_version: 0.177.0`，但 0.177.1 實測仍被擋，0.177.3 起內建清單才有它）。Agent Chat 呼叫到的 codex 比較舊時，會出現「Model metadata for `gpt-6.3-astra` not found」和「The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account」。常見情況是電腦上有兩份 codex，你在終端機用的是新的、Agent Chat 找到的是舊的。v3.53.8 加選項時沒有確認這點
+- Codex 回這兩種錯誤時，後面附一段中文說明：Agent Chat 用的是哪一份 codex（完整路徑）、版本，以及怎麼更新（`npm.cmd install -g @openai/codex@latest`、更新後按「新對話」，或在 local-settings.txt 用 `CODEX_BIN=` 指定另一份）
+- 只有這一輪真的失敗才附（「Model metadata … not found」單獨出現只是警告，成功的一輪不受影響）；原本的錯誤與結束碼照樣顯示；LINE 群組／同事一對一只顯示「請管理者更新 Codex」，不顯示本機路徑
+- 🧰 CLI 狀態頁的「🔑 登入」分頁顯示每個 CLI 實際用的執行檔路徑
+- 模型選單的 GPT-6.3 Astra 標「需 Codex 0.177.3 以上」；README 模型表加註
+
 ## v3.57.0（2026-12-12）
 🖥📚 **本地 LLM 成員也能用只讀的模組：文件資料夾、資料表、角色設定檔、每則開新對話**
 - 設定頁選本地 LLM 時，模組區只能加：📊📚 資料表／文件資料夾、📄 角色設定檔、🧹 每則開新對話（要寫動作行的待辦、工具、維運、Skill 審查、現況摘要、每輪結束後執行、環境變數不開放；舊設定存檔時自動拿掉）。「額外可以存取的資料夾」重新出現，一律唯讀（選單鎖定）
