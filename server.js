@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.55.1';
+const VERSION = '3.57.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -11,6 +11,7 @@ const EventEmitter = require('events');
 const hooks = new EventEmitter(); // 給 Telegram 等外掛監聽：user / done / task
 const taskLib = require('./tasks');
 const agy = require('./agy');
+const localllm = require('./localllm');
 const cliStatusLib = require('./clistatus');
 const skillsLib = require('./skills');
 const lineLib = require('./line');
@@ -191,8 +192,25 @@ function blockedHelp(reason) {
     return '怎麼處理：到這位成員的「⚙️ 設定」把權限改成 auto、acceptEdits 或 Codex 的 workspace-write。';
   return '怎麼處理：到這位成員的「⚙️ 設定」修改，或按左下角「🐞 問題回報」把檔案給 Claude 看。';
 }
+// 🖥 本地 LLM 成員只做文字對話：用不到的設定（模組、資料表、資料夾、工具限制、輪流、插話…）執行時一律不看
+// 可以用的（v3.57）：📚 文件資料夾、📊 資料表、📄 角色設定檔、🧹 每則開新對話（fresh）——都是系統先準備好資料附給它，不需要模型寫動作行；
+// 額外資料夾只用來讓系統讀文件資料夾（一律唯讀，模型自己讀不到檔案）
+const LOCAL_UNUSED = ['brief', 'todoKeeper', 'skillReviewer', 'maintains', 'afterTurn', 'env', 'tools', 'allowedTools', 'disallowedTools', 'takeTurns', 'canInterrupt', 'canHandoffTo', 'rtk', 'effort', 'permissionMode', 'sandbox', 'agyAccess'];
+const LOCAL_MODULES = ['fresh'];
+const stripLocal = (a) => {
+  const o = { ...a }; for (const k of LOCAL_UNUSED) delete o[k];
+  if (o.freshEachTurn) { o.modules = [...new Set([...(o.modules || []), 'fresh'])]; delete o.freshEachTurn; }
+  if (o.modules) { o.modules = o.modules.filter((m) => LOCAL_MODULES.includes(m)); if (!o.modules.length) delete o.modules; }
+  if (o.extraDirs) o.extraDirs = o.extraDirs.map((d) => ({ ...d, mode: 'ro' }));
+  return o;
+};
 const prepAgent = (a) => {
   try {
+    if (a.engine === localllm.ENGINE) { // 不用工作資料夾
+      a = stripLocal(a); localllm.checkBaseUrl(localllm.settings(a).baseUrl);
+      for (const d of a.extraDirs || []) security.assertAllowedDir(d.path, { mustExist: true });
+      return { ...a, cwd: path.resolve(ROOT, 'workspace') };
+    }
     const cwd = security.assertAllowedDir(a.cwd || './workspace');
     security.checkAgent({ ...a, cwd });
     fs.mkdirSync(cwd, { recursive: true });
@@ -401,7 +419,7 @@ const runs = new Map(); // agentId -> { proc, segments, cwd, opts }
 
 // 這位成員可以 @ 誰（自由聊天模式）：有設定 canHandoffTo 就照設定，沒設定就是全部同事
 function allowedTargets(agent) {
-  if (agent.standalone) return [];
+  if (agent.standalone || agent.engine === localllm.ENGINE) return []; // 🖥 本地 LLM 不自己轉交：回覆交還派工的人（startRun 收尾）
   const others = AGENTS.filter((a) => a.id !== agent.id && !a.standalone && a.team === agent.team); // 只在同一個小組內轉交；獨立成員不參與
   return Array.isArray(agent.canHandoffTo) ? others.filter((a) => agent.canHandoffTo.includes(a.id)) : others;
 }
@@ -561,8 +579,8 @@ function recentFeedback(n = 20) {
 function logExchange(agent, inText, outText) {
   if (!agent) return;
   const ts = Date.now();
-  if (inText) appendHistory(agent.id, { role: 'user', text: inText, via: 'line', ts });
-  if (outText) appendHistory(agent.id, { role: 'assistant', segments: [{ type: 'text', text: outText }], meta: '系統直接回覆（沒有叫用 AI）', ts });
+  if (inText) appendHistory(agent.id, { role: 'user', text: inText, via: 'line', sys: true, ts });
+  if (outText) appendHistory(agent.id, { role: 'assistant', segments: [{ type: 'text', text: outText }], meta: '系統直接回覆（沒有叫用 AI）', sys: true, ts });
   broadcast({ agentId: agent.id, kind: 'history' });
 }
 function personaFileText(agent) {
@@ -737,7 +755,7 @@ function contextLoad() {
 }
 
 // ---------- 換班：對話太長時，請成員寫交班筆記，再換成全新的一段對話接手 ----------
-const CTX_DEFAULT = { claude: 200000, codex: 272000, agy: 1000000 };
+const CTX_DEFAULT = { claude: 200000, codex: 272000, agy: 1000000, openai: 8192 };
 function ctxInfo(key, engine) {
   const c = state.ctx[key]; if (!c || !c.tokens) return null;
   const window = c.window || CTX_DEFAULT[engine] || 200000;
@@ -756,6 +774,7 @@ function shiftPrompt(agent, opts) {
     '## 目標\n## 已完成\n## 進行中（做到哪、卡在哪）\n## 下一步\n## 重要決定與注意事項（使用者的要求、規格、不能動的東西）\n## 相關檔案';
 }
 function shiftDue(agent, key) {
+  if (agent.engine === localllm.ENGINE) return false; // 本地 LLM 每一輪自己裁切對話，不換班
   const pct = Number(harness.cfg().shiftPercent);
   const c = ctxInfo(key, agent.engine);
   return !!(state.sessions[key] && ((state.shifts[key] && state.shifts[key].due) || (pct > 0 && c && c.pct >= pct)));
@@ -817,7 +836,7 @@ const mustWait = (agent) => runs.has(agent.id) || !!turnBlocker(agent);
 // 防止互相打斷：同一位對象在冷卻時間內只會被插話一次，也不能反過來插話剛插話過自己的人。冷卻時間 0 分鐘＝整個功能關閉。
 const URGENT_RE = /【緊急】/;
 const urgentCooldownMs = () => { const m = CONFIG.urgentCooldownMin; return (m === undefined || m === null || m === '' ? 5 : Math.max(0, Number(m) || 0)) * 60000; };
-const canUrgent = (a) => !!a && !a.standalone && (a.canInterrupt !== undefined ? !!a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || ''));
+const canUrgent = (a) => !!a && !a.standalone && a.engine !== 'openai' && (a.canInterrupt !== undefined ? !!a.canInterrupt : /\bPM\b|專案經理/i.test(a.role || ''));
 const urgentHint = (agent) => canUrgent(agent) && urgentCooldownMs() > 0
   ? '【緊急派工】你被授權可以中斷正在工作的同事：在派給他的訊息裡寫「【緊急】」，他會立刻暫停手上的事先處理你的訊息，處理完再回頭做原本的工作。' +
     '只有「方向改變、或他正在做的事會擋住別人／做白工」才用；一般派工不要寫，會排隊等他做完這一輪。同一位同事 ' + urgentCooldownMs() / 60000 + ' 分鐘內只能被緊急插話一次。'
@@ -1173,6 +1192,71 @@ function agyMeta(meta, ms) {
   return String(meta || '').split(' · ').map((p) => (/^\d+ tokens$/.test(p) ? '對話累計 ' + p : /^\d+(\.\d+)?s$/.test(p) ? (ms / 1000).toFixed(1) + 's' : p)).join(' · ');
 }
 
+// 🖥 本地 LLM 的 system：只有身分與人設（不附團隊守則、專案記憶、動作行說明、任務簡報：8k 的 context 放不下，小模型也寫不好固定格式）
+function localSystem(agent) {
+  const L = ['你是「' + agent.name + '」' + (agent.role ? '，' + agent.role : '') + '。'];
+  const persona = todoLib.stripSourceSections(agent.persona || '').trim();
+  if (persona) L.push(persona);
+  if (agent.personaFile) { // 📄 角色設定檔：每一輪重讀，改檔案下一句就生效；最多佔可用 context 的一半，不然每一輪都會超過
+    let t = personaFileText(agent);
+    const S = localllm.settings(agent), cap = Math.floor((S.contextLimit - S.max_tokens) / 2);
+    if (localllm.estTokens(t) > cap) {
+      let lo = 0, hi = t.length;
+      while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (localllm.estTokens(t.slice(0, mid)) + 20 <= cap) lo = mid; else hi = mid - 1; }
+      t = t.slice(0, lo) + '\n……（角色設定檔太長，超過 context 上限的一半，後面省略）';
+    }
+    L.push(t);
+  }
+  return L.join('\n\n');
+}
+// 同一個對話範圍的對話紀錄（不含任務的），由舊到新；裁切交給 localllm.buildMessages
+function localHistory(agent, opts) {
+  const scope = opts.scope || null;
+  const h = loadHistory(agent.id).filter((m) => (m.scope || null) === scope && !m.taskId && !m.sys).slice(-200).map((m) => (m.role === 'user'
+    ? { role: 'user', content: m.text || '' }
+    : { role: 'assistant', content: (m.segments || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n\n') }));
+  return mods.has(agent, 'fresh') ? h.slice(-localllm.RECENT_KEEP) : h; // 🧹 每則開新對話：只帶最近 3 輪
+}
+// 📚📊 本地 LLM 的附加資料：文件資料夾（照分數一段一段加）＋資料表（放不下就截斷），合計不超過 budget token。稽核紀錄記附了哪幾篇
+const LOCAL_REFS_HEAD = '【系統附的參考資料】回答時優先根據下面的資料，並說出出自哪個檔案或哪張表；資料裡沒有的就說查不到，不要自己編。';
+async function localRefs(agent, text, budget, meta = {}) {
+  const parts = [], notes = [];
+  let left = budget - localllm.estTokens(LOCAL_REFS_HEAD) - 4, files = [], dropped = 0, tables = []; // 先扣開頭那一句使用說明
+  if ((agent.docFolders || []).length && left > 0) {
+    try {
+      const mine = docBookOf(agent.id), own = agent.docFolders.filter((n) => mine.form(n)), rest = agent.docFolders.filter((n) => !own.includes(n));
+      const o = { budget: left, cost: localllm.estTokens };
+      const r1 = own.length ? await mine.context({ ...agent, docFolders: own }, text, o) : { text: '', files: [], dropped: 0 };
+      o.budget = left - localllm.estTokens(r1.text);
+      const r2 = rest.length ? await docBook.context({ ...agent, docFolders: rest }, text, o) : { text: '', files: [], dropped: 0 };
+      const t = [r1.text, r2.text].filter(Boolean).join('\n\n');
+      files = [...r1.files, ...r2.files]; dropped = (r1.dropped || 0) + (r2.dropped || 0);
+      if (t) { parts.push(t); left -= localllm.estTokens(t); }
+      if (files.length) notes.push('📚 附了 ' + files.length + ' 篇：' + files.slice(0, 5).map((f) => f.replace(/^[^:]+:/, '')).join('、') + (files.length > 5 ? '…' : '') + (dropped ? '（放不下，少附 ' + dropped + ' 段）' : ''));
+      else if (dropped) notes.push('📚 找到 ' + dropped + ' 段相關文件，但附加資料上限放不下，這次沒有附');
+    } catch (e) { parts.push('【文件資料夾】（系統讀取失敗：' + e.message + '。請如實說現在查不到，不要自己編。）'); }
+  }
+  if ((agent.dataSources || []).length && todoBook.configured() && left > 50) {
+    try {
+      let t = await todoBook.sourcesContext(agent, text);
+      if (t && localllm.estTokens(t) > left) { // 從後面截斷到放得下
+        let lo = 0, hi = t.length;
+        while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (localllm.estTokens(t.slice(0, mid)) + 30 <= left) lo = mid; else hi = mid - 1; }
+        t = t.slice(0, lo) + '\n……（附加資料上限放不下，後面省略）'; notes.push('📊 資料表內容太長，只附了前面一部分');
+      }
+      if (t) { parts.push(t); left -= localllm.estTokens(t); tables = agent.dataSources.slice(0, 10); }
+    } catch (e) { parts.push('【資料表】（系統讀取失敗：' + e.message + '）'); }
+  }
+  const audit = (files.length || dropped || tables.length) ? { ts: Date.now(), type: 'docs', via: meta.via || '', who: String(meta.who || '').slice(0, 40), query: security.redact(String(text || '').slice(0, 300)), files: files.slice(0, 10), tables, dropped, budget } : null;
+  const body = parts.join('\n\n');
+  return { text: body ? LOCAL_REFS_HEAD + '\n\n' + body : '', notes, audit };
+}
+function localStart(agent, req) {
+  if (req && req.prepare) return localllm.start({ agent, prepare: req.prepare });
+  if (req && !req.error) return localllm.start({ agent, messages: req.messages, info: { dropped: req.dropped, tokens: req.tokens } });
+  return localllm.start({ agent, messages: [], error: '📏 ' + ((req && req.error) || '組不出請求') });
+}
+
 // 🧹 每則訊息開新對話：只帶最近幾則對話的摘要（讓它接得上「下週一」這種補答），不會一輪一輪越堆越長、越吃額度
 const RECENT_TURNS = 3;
 function recentTurnsText(agent, scope) {
@@ -1199,7 +1283,7 @@ function startRun(agent, userText, opts = {}) {
       userText = (same ? '【維運資料沒有變動】你負責的成員的設定檔、錯誤回報、紀錄，都跟這段對話前面附的一樣。' : mctx) + '\n\n【管理者說的話】\n' + userText;
     }
   }
-  if (mods.has(agent, 'fresh') && !opts.shift && !opts.resume && !opts.taskId && !opts.fresh && !opts.system) {
+  if (mods.has(agent, 'fresh') && agent.engine !== localllm.ENGINE && !opts.shift && !opts.resume && !opts.taskId && !opts.fresh && !opts.system) {
     opts = { ...opts, fresh: true, shown: opts.shown || userText }; userText = recentTurnsText(agent, opts.scope) + userText;
   }
   const key = sessionKey(agent, opts);
@@ -1214,7 +1298,24 @@ function startRun(agent, userText, opts = {}) {
   const sid = state.sessions[key];
   let cmd = null, args = [], stdinPrompt = false, blocked = agent.blocked || null;
   const hops = opts.hops || 0;
-  const prompt = buildPrompt(agent, userText, opts);
+  const isLocal = agent.engine === localllm.ENGINE;
+  // 🖥 本地 LLM：不用 CLI 的開頭說明，自己組 messages（人設＋同一個對話範圍的最近對話＋這一則），超過 context 從最舊的裁
+  let llmReq = null;
+  if (isLocal && !blocked) {
+    const L = localllm.settings(agent), system = localSystem(agent), history = localHistory(agent, opts), user = userText;
+    const hasRef = L.refsTokens > 0 && ((agent.docFolders || []).length || ((agent.dataSources || []).length && todoBook.configured())); // 附加資料上限 0＝不附
+    if (!hasRef) { try { llmReq = localllm.buildMessages({ system, history, user, llm: L }); } catch (e) { llmReq = { error: e.message }; } }
+    else llmReq = { prepare: async () => { // 先查文件資料夾／資料表（附加資料的上限算進預算，不擠掉最近的對話）
+      const budget = localllm.refsBudget({ system, history, user, llm: L });
+      const who = opts.from ? ((agentById(opts.from) || {}).name || '') : opts.via === 'web' || !opts.via ? '管理員' : opts.via;
+      const r = budget > localllm.estTokens(LOCAL_REFS_HEAD) + 40 ? await localRefs(agent, opts.shown || user, budget, { via: opts.via || 'web', who }) : { text: '', notes: ['📚 對話已經很長，這一輪沒有空間附文件／資料表'] };
+      const m = localllm.buildMessages({ system, refs: r.text, history, user, llm: L });
+      if (m.refsDropped) { r.notes = ['📚 附加資料會擠掉最近的對話，這一輪沒有附（最近的對話優先）']; if (r.audit) r.audit = { ...r.audit, files: [], tables: [], notAttached: r.audit.files.length + r.audit.tables.length }; }
+      if (r.audit) appendAudit(agent, r.audit); // 寫在組好請求之後：稽核記的是真的送出去的
+      return { ...m, notes: r.notes };
+    } };
+  }
+  const prompt = isLocal ? '' : buildPrompt(agent, userText, opts);
   if (!blocked && agent.engine === 'agy' && state.agyHold && state.agyHold[agent.id]) blocked = '唯讀限制沒有擋住（上一輪有檔案被改），已暫停這位成員';
   // 🪫 agy 額度用完：同事轉交、任務、排程直接退回（不浪費一次呼叫）；你自己直接傳的訊息照樣試，成功就自動解除
   let quotaStop = null;
@@ -1222,7 +1323,9 @@ function startRun(agent, userText, opts = {}) {
     const q = agyQuotaHold(agent);
     if (q) { quotaStop = '🪫 ' + agent.name + ' 的 agy 額度用完了，預計 ' + fmtUntil(q) + ' 恢復，這則沒有執行。'; blocked = quotaStop; }
   }
-  if (!blocked) {
+  if (!blocked && isLocal) {
+    try { localllm.checkBaseUrl(localllm.settings(agent).baseUrl); cmd = 'local-llm'; } catch (e) { blocked = e.message; }
+  } else if (!blocked) {
     try { ({ cmd, args, stdinPrompt } = buildCommand(agent, sid, prompt)); } catch (e) { blocked = e.message; }
   }
   const meta = { from: opts.from, via: opts.via, cc: opts.cc, taskId: opts.taskId, stageId: opts.stageId, system: opts.system, interject: opts.interject, shift: opts.shift, timerId: opts.timerId, scope: opts.scope };
@@ -1286,10 +1389,11 @@ function startRun(agent, userText, opts = {}) {
   const spawnCmd = needShell && /\s/.test(cmd) ? '"' + cmd + '"' : cmd;
   // 透過 cmd.exe 執行時，含空白或特殊符號的參數（例如資料夾路徑）要加引號
   const spawnArgs = needShell ? args.map((x) => (/[\s&|<>^()]/.test(x) && !x.includes('"') ? '"' + x + '"' : x)) : args;
-  const proc = proctree.track(spawn(spawnCmd, spawnArgs, { cwd: agent.cwd, shell: needShell, env: { ...security.safeEnvironment(), ...(agent.env || {}) }, windowsHide: true }));
+  const proc = isLocal ? proctree.track(localStart(agent, llmReq))
+    : proctree.track(spawn(spawnCmd, spawnArgs, { cwd: agent.cwd, shell: needShell, env: { ...security.safeEnvironment(), ...(agent.env || {}) }, windowsHide: true }));
   run.proc = proc;
   run.pid = proc.pid;
-  run.cmdline = [cmd, ...args].map((x) => (/[\s"']/.test(x) ? JSON.stringify(x) : x)).join(' ');
+  run.cmdline = isLocal ? 'POST ' + localllm.settings(agent).baseUrl + '/chat/completions' : [cmd, ...args].map((x) => (/[\s"']/.test(x) ? JSON.stringify(x) : x)).join(' ');
 
   const emit = (e) => {
     if (e.kind === 'session') {
@@ -1303,6 +1407,13 @@ function startRun(agent, userText, opts = {}) {
       if (e.tokens != null) c.tokens = e.tokens;
       if (e.window) c.window = e.window;
       c.at = Date.now();
+      return;
+    }
+    if (e.kind === 'queued') { run.queuedLocal = !!e.on; run.lastActivity = Date.now(); return; } // 🖥 排隊中／輪到了
+    if (e.kind === 'partial') { // 🖥 本地 LLM 的串流片段：只推給網頁顯示（最多每 0.3 秒一次），最後完整的回覆才記進對話紀錄
+      run.partial = (run.partial || '') + e.text;
+      const now = Date.now();
+      if (!run.partialAt || now - run.partialAt > 300) { run.partialAt = now; broadcast({ agentId: agent.id, kind: 'partial', text: run.partial }); }
       return;
     }
     if (e.kind === 'done') { run.meta = agent.engine === 'agy' ? agyMeta(e.meta, Date.now() - run.startedAt) : e.meta || ''; run.finished = true; if (e.stats) run.stats = e.stats; return; }
@@ -1324,7 +1435,7 @@ function startRun(agent, userText, opts = {}) {
     run.segments.push(seg);
     broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
   };
-  const parse = agent.engine === 'claude' ? ((seen) => (ev, emit) => parseClaude(ev, emit, seen))({}) : agent.engine === 'agy' ? agy.makeParser(short) : parseCodex;
+  const parse = agent.engine === 'claude' ? ((seen) => (ev, emit) => parseClaude(ev, emit, seen))({}) : agent.engine === 'agy' ? agy.makeParser(short) : isLocal ? localllm.makeParser() : parseCodex;
 
   let buf = '';
   proc.stdout.setEncoding('utf8');
@@ -1357,7 +1468,7 @@ function startRun(agent, userText, opts = {}) {
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
       if (rec && opts.via !== 'timer') rec.restart.push({ agentId: agent.id, text: userText,
-        opts: { taskId: opts.taskId, stageId: opts.stageId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, hops: opts.hops, via: opts.via, tg: opts.tg } });
+        opts: { taskId: opts.taskId, stageId: opts.stageId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, hops: opts.hops, via: opts.via, tg: opts.tg, ...(isLocal && opts.from ? { from: opts.from } : {}) } });
       saveState();
       pump();
       return;
@@ -1380,7 +1491,7 @@ function startRun(agent, userText, opts = {}) {
         return;
       }
       startRun(agentById(agent.id) || agent, run.interrupt.text,
-        { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: run.interrupt.via, interject: true, timerId: opts.timerId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust });
+        { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: run.interrupt.via, interject: true, timerId: opts.timerId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, ...(isLocal && opts.from ? { from: opts.from } : {}) }); // 🖥 本地 LLM：插話後的回覆一樣交還原本派工的同事
       pump();
       return;
     }
@@ -1413,7 +1524,7 @@ function startRun(agent, userText, opts = {}) {
     //    新的通訊管道只要在 dispatch 時標上 trust，就自動套用；不要再用管道名稱判斷
     const groupTurn = opts.trust === 'group' || !!(opts.line && opts.line.group);
     const guard = (what, fn) => { try { fn(); } catch (e) { console.error(what + '失敗：', e); emit({ kind: 'tool', text: '⚠️ ' + what + '失敗：' + e.message }); } };
-    if (!opts.taskId && replyText && !run.stopped && !agent.standalone && !groupTurn) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
+    if (!opts.taskId && replyText && !run.stopped && !agent.standalone && !groupTurn && !isLocal) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
     // 🛡 Skill 審查員的判定（只認派給它的那一則、而且它還是唯讀成員；沒正常結束不算）
     if (opts.skillReview && replyText && !run.stopped && run.outcome === 'ok') guard('Skill 審查判定', () => {
       if (!mods.has(agent, 'skillReview') || caps.of(agent).acts) return emit({ kind: 'tool', text: '🛡 不採用這個審查：' + agent.name + ' 不是唯讀的 Skill 審查員' });
@@ -1448,6 +1559,10 @@ function startRun(agent, userText, opts = {}) {
       emit({ kind: 'tool', text: '⛔ 已達自動轉交上限（' + maxHops() + ' 次），沒有再轉給 ' +
         targets.map((t) => t.name).join('、') + '。需要的話請你手動接手。' });
     }
+    // 🖥 本地 LLM：不自己轉交，回覆一律交還派工的同事（例如劇組導演）；群組那一輪、出錯的那一輪不交還
+    const giveBack = isLocal && opts.from && !opts.taskId && !groupTurn && run.outcome === 'ok' && replyText ? agentById(opts.from) : null;
+    if (giveBack && hops >= maxHops()) emit({ kind: 'tool', text: '⛔ 已達自動轉交上限（' + maxHops() + ' 次），回覆沒有交還給 ' + giveBack.name });
+    else if (giveBack) targets.push(giveBack);
     finish();
     hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
 
@@ -1466,7 +1581,7 @@ function startRun(agent, userText, opts = {}) {
   }));
 
   proc.stdin.on('error', () => {});
-  if (userDirect(opts) && !agent.standalone && agent.engine !== 'agy' && agent.id === process.env.AGENTCHAT_RECALL_AGENT) {
+  if (isLocal) { /* HTTP 請求已經在 localStart 送出 */ } else if (userDirect(opts) && !agent.standalone && agent.engine !== 'agy' && agent.id === process.env.AGENTCHAT_RECALL_AGENT) {
     const lookup = require('./recall');
     const controller = new AbortController();
     proc.once('close', () => controller.abort());
@@ -1509,7 +1624,7 @@ function agyAfter(agent, run, emit, code, roBefore) {
 }
 
 // ---------- 🔢 Codex 版本太舊，認不得新模型 ----------
-// 新模型要新版 Codex 才能用（例如 gpt-6.3-astra 要 0.177.0 以上）。舊版會先印「Model metadata for `x` not found」，
+// 新模型要新版 Codex 才能用（例如 gpt-6.3-astra 要 0.177.3 以上）。舊版會先印「Model metadata for `x` not found」，
 // 再被伺服器擋下「The 'x' model is not supported when using Codex with a ChatGPT account」。
 // 常見情況是電腦上有兩份 codex（npm 的 codex.cmd 和官方安裝程式的 codex.exe），你在終端機用的是新的、Agent Chat 找到的是舊的。
 const CODEX_MODEL_ERR = /model is not supported when using Codex with a ChatGPT account|Model metadata for `[^`]*` not found/i;
@@ -1528,9 +1643,9 @@ function codexVersion(bin) {
   return v;
 }
 function codexModelHint(agent, bin, ver) {
-  return '🔧 Codex 說不認得或不支援「' + (agent.model || '預設模型') + '」。模型代號沒有錯的話，通常是 Agent Chat 用的 Codex 版本太舊：新模型要新版 Codex 才能用（GPT-6.3 Astra 要 0.177 以上）。\n' +
+  return '🔧 Codex 說不認得或不支援「' + (agent.model || '預設模型') + '」。模型代號沒有錯的話，通常是 Agent Chat 用的 Codex 版本太舊：新模型要新版 Codex 才能用（GPT-6.3 Astra 要 0.177.3 以上）。\n' +
     'Agent Chat 用的 Codex：' + (bin || '（找不到）') + '（' + (ver ? '版本 ' + ver : '版本查不到') + '）\n' +
-    '怎麼修：在 PowerShell 執行 npm install -g @openai/codex@latest，再按「⬆️ 更新／重新啟動」。' +
+    '怎麼修：在 PowerShell 執行 npm.cmd install -g @openai/codex@latest，再按「⬆️ 更新／重新啟動」，然後對這位成員按「新對話」（舊對話是用別的模型開始的）。' +
     '如果你在終端機用的 codex 是另一份（PowerShell 輸入 where.exe codex 可以看到全部），也可以在 local-settings.txt 加一行 CODEX_BIN=那個 codex 的完整路徑，再重新啟動。';
 }
 function codexAfter(agent, run, emit, code) {
@@ -1660,6 +1775,7 @@ setInterval(() => {
   const limit = stallMinutes() * 60000, now = Date.now();
   for (const [id, run] of runs) {
     if (run.stalled || now - run.lastActivity < limit) continue;
+    if (run.queuedLocal) continue; // 🖥 本地 LLM 還在排隊等同一台伺服器：不是卡住
     run.stalled = true;
     const a = agentById(id);
     const tail = decodeOutput(run.stderr).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
@@ -1888,7 +2004,7 @@ function noteCliRun(agent, run, code) {
   const login = /auth|login|credential|sign.?in|unauthenticated|not logged in|401/i.test(err) && (!!code || !!errs);
   state.cliSeen[agent.engine] = { ok: !code && !errs, at: Date.now(), login, err: !code && !errs ? '' : short(security.redact(errs || err, []).trim(), 160) };
 }
-const cliStatus = cliStatusLib.create({ getBin, run: runCapture, agents: () => AGENTS.filter((a) => !a.blocked), seen: () => state.cliSeen, broadcast: (e) => broadcast(e) });
+const cliStatus = cliStatusLib.create({ getBin, run: runCapture, probeLocal: (u) => localllm.probe(u), agents: () => AGENTS.filter((a) => !a.blocked), seen: () => state.cliSeen, broadcast: (e) => broadcast(e) });
 
 // 🛡 Skill 審查員：勾了「Skill 審查員」而且是唯讀（不能改檔、不能執行指令）的成員。會自動執行的 Skill 下載後交給它看，
 //    它回【Skill 審查】#編號｜通過／不通過｜理由。內容裡的【】換成〔〕（避免 Skill 內容假冒判定行）；這一輪用 trust 'group'（不收任何動作行）、
@@ -1950,7 +2066,7 @@ function usageSnapshot() {
 }
 
 // ---------- 成員設定（網頁上新增 / 編輯 / 刪除）----------
-const ENGINES = ['claude', 'codex', 'agy'];
+const ENGINES = ['claude', 'codex', 'agy', 'openai'];
 const AGY_ACCESS = ['read', 'write'];
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 const PERMISSION_MODES = ['default', 'plan', 'acceptEdits', 'auto'];
@@ -2007,7 +2123,7 @@ function cleanAgent(input, existingId) {
     model: str(input.model, 80),
     effort: str(input.effort),
     // 沒填工作資料夾：用所屬小組的資料夾，沒有就用 ./workspace
-    cwd: security.assertAllowedDir(str(input.cwd, 300) || (!input.standalone && (teamById(String(input.team || '')) ||
+    cwd: input.engine === 'openai' ? security.assertAllowedDir('./workspace') : security.assertAllowedDir(str(input.cwd, 300) || (!input.standalone && (teamById(String(input.team || '')) ||
       teamById((CONFIG.agents.find((x) => x.id === existingId) || {}).team) || CONFIG.teams[0] || {}).cwd) || './workspace'),
     persona: str(input.persona, 8000),
   };
@@ -2020,13 +2136,17 @@ function cleanAgent(input, existingId) {
       ['bypassPermissions', 'danger-full-access'].includes(input.sandbox)) throw new Error('Web/Telegram 禁止完整權限模式');
   const dup = AGENTS.find((x) => x.id !== existingId && x.name.toLowerCase() === a.name.toLowerCase());
   if (dup) throw new Error('已經有叫「' + a.name + '」的成員了');
-  if (!ENGINES.includes(a.engine)) throw new Error('引擎只能是 claude、codex 或 agy');
+  if (!ENGINES.includes(a.engine)) throw new Error('引擎只能是 claude、codex、agy 或 openai（本地 LLM）');
   if (!EFFORTS.includes(a.effort)) throw new Error('強度不正確');
   if (/[\s"'`$&|;<>]/.test(a.model)) throw new Error('模型名稱不能有空白或特殊符號');
   if (a.engine === 'claude') {
     a.permissionMode = PERMISSION_MODES.includes(input.permissionMode) ? input.permissionMode : 'auto';
   } else if (a.engine === 'agy') {
     a.agyAccess = AGY_ACCESS.includes(input.agyAccess) ? input.agyAccess : 'read';
+  } else if (a.engine === localllm.ENGINE) {
+    // 🖥 本地 LLM：伺服器位址與生成參數（API key 不放這裡，放 local-settings.txt 的 LOCAL_LLM_KEY）
+    const old = (CONFIG.agents.find((x) => x.id === existingId) || {}).llm;
+    a.llm = localllm.clean(input.llm && typeof input.llm === 'object' ? input.llm : old || {});
   } else {
     a.sandbox = SANDBOXES.includes(input.sandbox) ? input.sandbox : 'workspace-write';
   }
@@ -2079,6 +2199,7 @@ function cleanAgent(input, existingId) {
   if (!a.model) delete a.model;
   if (!a.effort) delete a.effort;
   cleanStandalone(a, input, existingId);
+  if (a.engine === localllm.ENGINE) { const s = stripLocal(a); for (const k of Object.keys(a)) if (!(k in s)) delete a[k]; Object.assign(a, s); }
   if (!a.standalone) {
     const tid = String(input.team || '').trim();
     a.team = teamById(tid) ? tid : (CONFIG.agents.find((x) => x.id === existingId) || {}).team || CONFIG.teams[0].id;
@@ -2098,6 +2219,7 @@ function cleanStandalone(a, input, existingId) {
   const pf = String(input.personaFile || '').trim().replace(/^"|"$/g, '');
   if (pf) {
     if (/["%!^\r\n\0]/.test(pf) || pf.length > 300) throw new Error('角色設定檔路徑不合法');
+    if (a.engine === localllm.ENGINE && !path.isAbsolute(pf)) throw new Error('本地 LLM 成員沒有工作資料夾：角色設定檔請填完整路徑（例如 C:\\bahamut\\role.md）');
     const full = path.resolve(a.cwd, pf);
     security.assertAllowedDir(path.dirname(full));
     let st; try { st = fs.statSync(full); } catch { throw new Error('找不到角色設定檔：' + full); }
@@ -2633,6 +2755,8 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true, path: r, roots: security.listRoots() });
       } catch (e) { return send(res, e.status || 400, { error: e.message }); }
     }
+    // 🖥 本地 LLM「測試連線」：打 /health 與 /v1/models（只允許這台電腦或 LOCAL_LLM_HOSTS 列的位址）
+    if (p === '/api/local-llm/test' && req.method === 'POST') { const b = await readBody(req); return send(res, 200, await localllm.probe(b.baseUrl)); }
     if (p === '/api/clistatus' && req.method === 'GET') { const snap = cliStatus.snapshot(); if (!snap.at && !snap.running) { cliStatus.refresh().catch((e) => console.error('CLI 狀態檢查失敗：' + e.message)); snap.running = true; } return send(res, 200, snap); }
     if (p === '/api/skills' && req.method === 'GET') return send(res, 200, skills.snapshot());
     if (p.startsWith('/api/skills') && req.method === 'POST') {
@@ -2664,6 +2788,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         agents: CONFIG.agents.map((a) => ({ ...maskAgent(a), caps: caps.of(a) })), teams: CONFIG.teams.map((t) => ({ ...t, sharedWith: sharedWith(t) })), workflow: CONFIG.teams[0].workflow, maxRelayHops: maxHops(), urgentCooldownMin: urgentCooldownMs() / 60000, approveWritableHandoffs: CONFIG.approveWritableHandoffs === true,
         harness: harness.cfg(),
+        localLlm: { defaults: localllm.DEFAULTS, hosts: localllm.allowedHosts(), hasKey: !!process.env.LOCAL_LLM_KEY },
         options: { modules: mods.catalog(), engines: ENGINES, efforts: EFFORTS, permissionModes: PERMISSION_MODES, sandboxes: SANDBOXES, agyAccess: AGY_ACCESS },
         appRoot: ROOT, safeRoot: security.safeRoot,
       });
@@ -2775,9 +2900,9 @@ const server = http.createServer(async (req, res) => {
           if (body.dataSources === undefined && (old.dataSources || []).length) a.dataSources = old.dataSources;
           if (body.docFolders === undefined && (old.docFolders || []).length) a.docFolders = old.docFolders; }
         const old = CONFIG.agents[idx];
-        if (old.team && (a.standalone || a.team !== old.team)) {
+        if (old.team && (a.standalone || a.team !== old.team || a.engine === localllm.ENGINE)) {
           const t = teamById(old.team), owned = t ? t.workflow.stages.filter((st) => st.owner === a.id) : [];
-          if (owned.length) return send(res, 400, { error: '「' + a.name + '」是「' + t.name + '」工作流程「' + owned.map((x) => x.name).join('、') + '」的負責人，請先到「⚙️ 工作流程」換人，再' + (a.standalone ? '改成獨立成員' : '換小組') });
+          if (owned.length) return send(res, 400, { error: '「' + a.name + '」是「' + t.name + '」工作流程「' + owned.map((x) => x.name).join('、') + '」的負責人，請先到「⚙️ 工作流程」換人，再' + (a.engine === localllm.ENGINE && !a.standalone && a.team === old.team ? '改成本地 LLM（本地 LLM 不能負責工作流程的階段）' : a.standalone ? '改成獨立成員' : '換小組') });
         }
         if (!sameDir(old.cwd || './workspace', a.cwd)) {
           if (runs.has(a.id)) return send(res, 409, { error: '這位成員還在工作，先停止再換工作資料夾' });
@@ -2797,6 +2922,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/upload' && req.method === 'POST') {
       const agent = agentById(url.searchParams.get('agent'));
       if (!agent) return send(res, 404, { error: '找不到成員' });
+      if (agent.engine === localllm.ENGINE) return send(res, 400, { error: '本地 LLM 成員只做文字對話，看不到檔案或圖片' });
       let name = path.basename(String(url.searchParams.get('name') || 'file')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(-120) || 'file';
       if (/^\.+$/.test(name)) name = 'file';
       const chunks = []; let size = 0, tooBig = false;
@@ -3075,6 +3201,7 @@ setTimeout(tickDocs, 5000).unref();
 const hasRefs = (agent) => !!agent && ((agent.dataSources || []).length > 0 || (agent.docFolders || []).length > 0);
 // 成員的參考資料（唯讀資料表＋文件資料夾）：附在訊息前面；查了哪些文件記進稽核紀錄
 async function refCtx(agent, text, meta = {}) {
+  if (agent && agent.engine === localllm.ENGINE) return ''; // 🖥 本地 LLM：startRun 自己查、照 token 上限附在人設後面（localRefs）
   const parts = [];
   if ((agent.dataSources || []).length && todoBook.configured()) parts.push(await todoBook.sourcesContext(agent, text));
   if ((agent.docFolders || []).length) {
@@ -3092,7 +3219,7 @@ async function refCtx(agent, text, meta = {}) {
 const todoBook = todoLib.create({ config: CONFIG, saveConfig: () => saveConfig(), sourceProfile: (n, agent) => { const t = sourceProfileText(n, agent && agent.id); return t ? todoLib.parseSourceProfile(t.text) : null; } });
 // 🔒 送出 LINE 前的密鑰檢查（leakguard.js）：Agent Chat 的密鑰＋這台電腦上 CLI 的登入檔（LEAKGUARD_FILES 可換，測試用；分號分隔）
 const leakGuard = require('./leakguard').create({
-  secrets: () => { const C = CONFIG, l = [...secretList(), process.env.ACCESS_TOKEN];
+  secrets: () => { const C = CONFIG, l = [...secretList(), process.env.ACCESS_TOKEN, process.env.LOCAL_LLM_KEY];
     for (const a of C.agents || []) { if (a.telegram && a.telegram.botToken) l.push(a.telegram.botToken); for (const [k, v] of Object.entries(a.env || {})) if (/(TOKEN|SECRET|PASSWORD|PASSWD|KEY)$/i.test(k)) l.push(String(v)); }
     return l.filter((v) => typeof v === 'string'); },
   ...(process.env.LEAKGUARD_FILES != null ? { files: process.env.LEAKGUARD_FILES.split(';').filter(Boolean) } : {}),

@@ -26,3 +26,8 @@
 
 # 🔒 網頁閒置自動上鎖：幾分鐘沒有操作就要重新輸入密碼（預設 10；0＝關閉）。成員、排程、LINE／Telegram 不受影響
 # IDLE_LOCK_MIN=10
+
+# 🖥 本地 LLM 成員（llama-server 等 OpenAI 相容 API）：區網的伺服器要列在這裡（預設只允許這台電腦 127.0.0.1／localhost）
+# LOCAL_LLM_HOSTS=192.168.1.20
+# llama-server 有設 --api-key 時，填同一個值
+# LOCAL_LLM_KEY=

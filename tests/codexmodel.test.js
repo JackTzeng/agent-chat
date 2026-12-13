@@ -73,7 +73,7 @@ test('codex model-not-supported error gets a hint with the codex path and versio
   assert.match(t1, /🔧 Codex 說不認得或不支援/);
   assert.ok(t1.includes(path.join(bin, 'codex')), t1);
   assert.match(t1, /版本 codex-cli 0\.176\.1/);
-  assert.match(t1, /npm install -g @openai\/codex@latest/);
+  assert.match(t1, /npm\.cmd install -g @openai\/codex@latest/);
   assert.equal(t1.split('🔧 Codex 說不認得').length, 2, '只附一次');
 
   // 別的錯誤不附

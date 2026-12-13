@@ -12,7 +12,7 @@ const groupOpts = (platform = process.platform) => (platform === 'win32' ? {} : 
 
 // 記下來：伺服器關閉或重新啟動時一起清掉
 function track(proc) {
-  if (!proc || !proc.pid) return proc;
+  if (!proc || (!proc.pid && !proc.virtual)) return proc; // virtual：本地 LLM 的 HTTP 請求（localllm.js），沒有真的子程式
   live.add(proc);
   proc.once('exit', () => live.delete(proc));
   proc.once('error', () => live.delete(proc));
@@ -20,6 +20,7 @@ function track(proc) {
 }
 
 function killTree(proc, opts = {}) {
+  if (proc && proc.virtual) { if (proc.exitCode !== null && proc.exitCode !== undefined) return false; try { proc.kill(); } catch {} return true; } // 取消 HTTP 請求，不碰任何程序
   if (!proc || !proc.pid || proc.exitCode !== null && proc.exitCode !== undefined) return false;
   const platform = opts.platform || process.platform;
   const run = opts.spawn || spawn;

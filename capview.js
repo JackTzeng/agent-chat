@@ -10,6 +10,10 @@ const isGroupTurn = (opts = {}) => opts.trust === 'group' || !!(opts.line && opt
 // 每種動作行在哪些場合會被系統執行：{ web, group }
 function actionPolicy(agent, h = {}) {
   const a = agent || {};
+  if (a.engine === 'openai') { // 🖥 本地 LLM：小模型寫不好固定格式，亂寫的動作行不能被系統當真，所以一種都不收
+    const no = { web: false, group: false };
+    return { todo: no, schedule: no, skill: no, lessons: no, mdProposal: no, handoff: no, urgent: no, tool: no };
+  }
   return {
     todo: { web: !!h.todoKeeper, group: !!h.todoKeeper },
     schedule: { web: true, group: false },
@@ -70,12 +74,12 @@ function build(agent, h = {}) {
   }
   // ③ CLI 本身
   const c = h.caps || {};
-  const engineName = { claude: 'Claude Code', codex: 'Codex', agy: 'Google agy' }[a.engine] || a.engine;
+  const engineName = { claude: 'Claude Code', codex: 'Codex', agy: 'Google agy', openai: '本地 LLM' }[a.engine] || a.engine;
   const noFilesByDesign = a.engine === 'agy' && h.agyReadNoFiles;
   const cli = {
     engine: engineName + (a.model ? '（' + a.model + (a.effort ? '・' + a.effort : '') + '）' : ''),
     permission: (h.permission || '') + (c.label ? '｜實際：' + c.label : ''),
-    read: noFilesByDesign ? '不讀檔（系統把資料附上）' : '讀得到：工作資料夾' + ((h.folders || []).length ? '、' + h.folders.map((f) => f.path + (f.mode === 'ro' ? '（唯讀）' : '')).join('、') : ''),
+    read: a.engine === 'openai' ? '不讀檔、不執行指令（只做文字對話）' : noFilesByDesign ? '不讀檔（系統把資料附上）' : '讀得到：工作資料夾' + ((h.folders || []).length ? '、' + h.folders.map((f) => f.path + (f.mode === 'ro' ? '（唯讀）' : '')).join('、') : ''),
     mcp: h.mcp || null,
     skills: h.skills || null,
   };

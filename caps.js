@@ -29,7 +29,8 @@ function claudeCaps(a) {
 function of(a) {
   if (!a) return { write: false, exec: false, acts: false, label: '' };
   let c;
-  if (a.engine === 'agy') { const w = agy.access(a) === 'write'; c = { write: w, exec: w }; }
+  if (a.engine === 'openai') c = { write: false, exec: false }; // 🖥 本地 LLM：只做文字對話，碰不到檔案也不能執行指令
+  else if (a.engine === 'agy') { const w = agy.access(a) === 'write'; c = { write: w, exec: w }; }
   else if (a.engine === 'codex') { const w = (a.sandbox || 'workspace-write') !== 'read-only'; c = { write: w, exec: w }; }
   else c = claudeCaps(a);
   c.acts = c.write || c.exec;

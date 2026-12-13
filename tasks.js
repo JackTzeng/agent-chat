@@ -54,7 +54,7 @@ function normalizeWorkflow(raw, agents) {
 }
 
 function cleanWorkflow(input, agents) {
-  agents = (agents || []).filter((a) => !a.standalone); // 獨立成員不進工作流程
+  agents = (agents || []).filter((a) => !a.standalone && a.engine !== 'openai'); // 獨立成員、本地 LLM（只做文字對話）不進工作流程
   const str = (v, n) => String(v ?? '').trim().slice(0, n);
   const ids = new Set(agents.map((a) => a.id));
   const used = new Set();
@@ -636,6 +636,7 @@ exports.create = function create(ctx) {
     const m = ctx.agentById(memberId);
     if (!m) throw new Error('找不到這位成員');
     if (!m.standalone) throw new Error('「' + m.name + '」是小組成員：小組的任務請在「全員」頁交給小組，照工作流程進行');
+    if (m.engine === 'openai') throw new Error('「' + m.name + '」是本地 LLM 成員，只做文字對話，不能交辦任務（它寫不出【任務完成】這類固定格式）');
     const open = memberActives(m.id);
     if (open.length >= MAX_MEMBER_TASKS) throw new Error('「' + m.name + '」已經有 ' + open.length + ' 件進行中的任務（上限 ' + MAX_MEMBER_TASKS + ' 件），請先完成或停止一些');
     const task = {
