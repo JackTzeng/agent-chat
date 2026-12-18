@@ -9,7 +9,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const timersLib = require('../timers');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('parsePhrase: single-time reminders, recurring ones unchanged, bad input rejected', () => {
@@ -79,7 +79,7 @@ test('assistant member through the real server: briefing only for flagged member
   const port = await freePort();
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'asst-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'asst-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
       MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });

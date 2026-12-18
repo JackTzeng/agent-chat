@@ -16,3 +16,14 @@ function copyServer(dir, extra = []) {
 }
 
 module.exports = { SOURCE, SERVER_FILES, copyServer };
+
+// 假 CLI 的路徑：Windows 不認 shebang，自動在旁邊產生 .cmd 包裝（@node "%~dp0名稱" %*）並回傳它；其他系統直接回傳原檔
+// 用在環境變數：CLAUDE_BIN: binPath(bin, 'claude')。原檔可以之後才寫
+function binPath(bin, name) {
+  const file = path.join(bin, name);
+  if (process.platform !== 'win32') return file;
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(file + '.cmd', '@node "%~dp0' + name + '" %*\r\n');
+  return file + '.cmd';
+}
+module.exports.binPath = binPath;

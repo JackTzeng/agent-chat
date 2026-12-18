@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.57.1';
+const VERSION = '3.58.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -24,6 +24,7 @@ const capview = require('./capview');
 const mods = require('./modules'); // 🧩 成員模組（agent.modules）
 const toolsLib = require('./tools');
 const harnessLib = require('./harness');
+const jsonstore = require('./jsonstore'); // 💾 JSON 資料檔共用讀寫
 const { createSecurity, inside, isProtectedEnvKey } = require('./security');
 
 const ROOT = __dirname;
@@ -176,7 +177,15 @@ const STARTED_AT = Date.now();
 // agents.json 是你自己的設定（不進 git）；第一次啟動時從範本複製一份
 const AGENTS_FILE = path.join(ROOT, 'agents.json');
 if (!fs.existsSync(AGENTS_FILE)) fs.copyFileSync(path.join(ROOT, 'agents.example.json'), AGENTS_FILE);
-const CONFIG = JSON.parse(fs.readFileSync(AGENTS_FILE, 'utf8'));
+// 🔐 v3.58.0：agents.json 有成員權限、LINE 使用者權限 → 壞了不自動從備份還原（可能帶回已撤銷的權限），原檔不動、不啟動
+const CONFIG = (() => {
+  const box = jsonstore.open(AGENTS_FILE, { label: '成員設定檔 agents.json', restore: false });
+  if (box.status === 'ok' || box.status === 'tmp') return box.data;
+  console.error('❌ 成員設定檔 ' + AGENTS_FILE + (box.status === 'corrupt' ? ' 內容損毀（' + box.error + '）' : ' 讀不到（' + box.error + '）') + '，伺服器不啟動。\n' +
+    '   為了安全，不會自動用備份還原（備份可能帶回已經撤銷的權限）。原檔保持原樣；上次能讀的版本在 agents.json.bak，' +
+    '請比對確認後手動複製回 agents.json 再重新啟動。');
+  process.exit(1);
+})();
 const maxHops = () => Number(CONFIG.maxRelayHops) || 12; // agent 之間自動轉交的上限
 // 舊設定不符合安全規則時，不讓整個伺服器無法啟動：這位成員標示為停用並說明原因，其他成員照常運作
 const warned = new Set();
@@ -274,9 +283,7 @@ function reloadAgents() {
   AGENTS.splice(0, AGENTS.length, ...CONFIG.agents.map(prepAgent));
 }
 function saveConfig() {
-  const tmp = AGENTS_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(CONFIG, null, 2));
-  fs.renameSync(tmp, AGENTS_FILE);
+  jsonstore.writeFileAtomic(AGENTS_FILE, JSON.stringify(CONFIG, null, 2)); // Windows 防毒鎖檔時退回直接寫
 }
 const agentById = (id) => AGENTS.find((a) => a.id === id);
 
@@ -333,26 +340,19 @@ let state = { sessions: {} };
 // 💾 狀態檔：先寫暫存檔再換名（寫到一半斷電，原本的檔還在）；每次正常啟動留一份 state.json.bak（上次能讀的版本）。
 // 讀不到（檔案壞掉）時：壞檔改名保留、用 .bak 還原，**整個專案先暫停**並提示你——不會靜靜當成全新狀態（以前這樣會讓暫停自動解除、排隊與待核准清空）
 let stateRecovered = null; // { from: 'bak'|'empty', corruptFile }
-function writeFileAtomic(file, text) {
-  const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, text);
-  try { fs.renameSync(tmp, file); }
-  catch (e) { if (e.code !== 'EPERM' && e.code !== 'EACCES' && e.code !== 'EBUSY') throw e; fs.writeFileSync(file, text); try { fs.unlinkSync(tmp); } catch {} } // Windows：防毒軟體鎖住檔案時退回直接寫
-}
-(() => {
-  let raw = null;
-  try { raw = fs.readFileSync(STATE_FILE, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') console.error('⚠️ 讀不到狀態檔：' + e.message); }
-  if (raw == null) {
-    // 沒有 state.json：第一次啟動（或你自己刪掉想重來）→ 全新狀態；只有第一次存檔換名前就當機時，才用留下的 .tmp
-    try { state = JSON.parse(fs.readFileSync(STATE_FILE + '.tmp', 'utf8')); } catch {}
-    return;
+// v3.58.0：改用共用的 jsonstore（和排程、任務檔同一套：壞檔保留、.bak 還原、短暫鎖檔重試）
+const { writeFileAtomic } = jsonstore;
+{
+  const box = jsonstore.open(STATE_FILE, { defaults: { sessions: {} }, label: '狀態檔 state.json' });
+  if (box.readOnly) {
+    // 讀不到（不是不存在、也不是壞掉）：狀態檔每幾秒就要寫，不能唯讀硬跑，也不能當成全新狀態蓋掉 → 不啟動
+    console.error('❌ 讀不到狀態檔 ' + STATE_FILE + '（' + box.error + '）。為了不蓋掉它，伺服器不啟動。請確認檔案沒有被其他程式鎖住、權限正常後再開。');
+    process.exit(1);
   }
-  try { state = JSON.parse(raw); try { fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak'); } catch {} return; } catch {}
-  const corruptFile = STATE_FILE + '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-');
-  try { fs.renameSync(STATE_FILE, corruptFile); } catch {}
-  try { state = JSON.parse(fs.readFileSync(STATE_FILE + '.bak', 'utf8')); stateRecovered = { from: 'state.json.bak', corruptFile }; }
-  catch { state = { sessions: {} }; stateRecovered = { from: 'empty', corruptFile }; }
-})();
+  state = box.data;
+  if (box.status === 'restored') stateRecovered = { from: 'state.json.bak', corruptFile: box.corruptFile };
+  else if (box.status === 'empty') stateRecovered = { from: 'empty', corruptFile: box.corruptFile };
+}
 if (!state || typeof state !== 'object' || Array.isArray(state)) state = { sessions: {} };
 state.sessions = state.sessions || {};
 if (stateRecovered) {
@@ -1786,7 +1786,7 @@ const timers = require('./timers').create({
   isPaused: (agent) => !!pauseOf(agent),
 });
 // 💾 v3.57.1：排程、任務、守則、記憶檔啟動時讀不懂（已用備份還原／沒有備份／讀不到）→ 跟狀態檔一樣，整個專案先暫停並提示
-const storeIssues = require('./jsonstore').issueText();
+const storeIssues = jsonstore.issueText([STATE_FILE]); // 狀態檔自己的狀況由 stateRecovered 處理
 if (storeIssues) {
   const why = '💾 資料檔出了狀況：' + storeIssues + '（壞掉的檔案改名成 .corrupt-時間 保留在 data 資料夾）。請確認沒問題後按「▶ 重啟」';
   if (state.pause.all) { if (!state.pause.all.reason.includes(why)) state.pause.all.reason += '\n' + why; }

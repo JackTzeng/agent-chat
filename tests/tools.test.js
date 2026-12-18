@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 const toolsLib = require('../tools');
 const capview = require('../capview');
 const proctree = require('../proctree');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const IS_WIN = process.platform === 'win32';
@@ -223,7 +223,7 @@ test('真的伺服器：網頁設定工具（白名單外要加）→ 成員申�
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'tool-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_CONFIG_DIR: path.join(dir, 'home'),
-      CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '', MOCKLOG: log, TOOL_OUT: T.out, AGENT_ENV_ALLOWLIST: 'MOCKLOG,TOOL_OUT', AGENTCHAT_NO_UPDATE_CHECK: '1', AGENT_SAFE_ROOT: path.join(dir, 'safe') },
+      CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '', MOCKLOG: log, TOOL_OUT: T.out, AGENT_ENV_ALLOWLIST: 'MOCKLOG,TOOL_OUT', AGENTCHAT_NO_UPDATE_CHECK: '1', AGENT_SAFE_ROOT: path.join(dir, 'safe') },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {

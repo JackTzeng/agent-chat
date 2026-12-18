@@ -9,7 +9,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const cs = require('../clistatus');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('parse claude mcp list: names + status only, never the command or URL', () => {
@@ -101,7 +101,7 @@ test('CLI status through the real server', { timeout: 60000 }, async (t) => {
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'cli-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_CONFIG_DIR: home,
-      CODEX_HOME: path.join(home, '.codex'), CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'codex'), AGY_BIN: path.join(bin, 'agy'),
+      CODEX_HOME: path.join(home, '.codex'), CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: binPath(bin, 'codex'), AGY_BIN: binPath(bin, 'agy'),
       MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
