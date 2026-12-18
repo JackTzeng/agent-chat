@@ -8,6 +8,10 @@
 //  - 讀不到（權限、磁碟錯誤）：用空白資料跑，但**唯讀**——save() 一律拒絕，避免蓋掉其實還好好的原檔
 // 每次正常讀到就複製一份 .bak。寫檔＝先寫 .tmp 再換名（Windows 防毒鎖檔時退回直接寫），失敗會丟出錯誤。
 // 還原過、空白重來、唯讀的檔案都記在 issues()，server.js 據此整個專案先暫停並提示。
+//
+// 🔐 安全相關的檔案（成員設定與 LINE 權限 agents.json、資料夾白名單 allowed-roots.json）用 { restore: false }：
+// 壞了**不從 .bak 還原**（備份可能帶回已經撤銷的權限、刪掉的白名單），原檔原封不動、唯讀，status＝'corrupt'，由呼叫端決定
+// 拒絕啟動（agents.json）或少給權限（allowed-roots.json）。.bak 只留給你手動比對。
 
 const fs = require('fs');
 const path = require('path');
@@ -34,8 +38,8 @@ function parseWith(text, validate) {
   return validate ? validate(data) : data;
 }
 
-// 回傳 { data, status: 'new'|'tmp'|'ok'|'restored'|'empty'|'unreadable', corruptFile, error, save(obj) }
-function open(file, { defaults, validate, label } = {}) {
+// 回傳 { data, status: 'new'|'tmp'|'ok'|'restored'|'empty'|'unreadable'|'corrupt', corruptFile, error, readOnly, save(obj) }
+function open(file, { defaults, validate, label, restore = true } = {}) {
   const name = label || path.basename(file);
   const fresh = () => (validate ? validate(clone(defaults || {})) : clone(defaults || {}));
   let raw = null, readErr = null;
@@ -54,6 +58,9 @@ function open(file, { defaults, validate, label } = {}) {
     try { data = parseWith(raw, validate); status = 'ok'; try { fs.copyFileSync(file, file + '.bak'); } catch {} }
     catch (e) {
       error = e.message;
+      if (!restore) { status = 'corrupt'; data = fresh(); }
+    }
+    if (status !== 'ok' && status !== 'corrupt') {
       corruptFile = file + '.corrupt-' + stamp();
       try { fs.renameSync(file, corruptFile); }
       catch { try { fs.copyFileSync(file, corruptFile); } catch { corruptFile = null; } }
@@ -68,14 +75,15 @@ function open(file, { defaults, validate, label } = {}) {
     try { writeFileAtomic(file, JSON.stringify(data, null, 2)); } catch (e) { writeBackFailed = true; error += '；寫回失敗：' + e.message; }
   }
   const box = { data, status, corruptFile, error, label: name, file };
-  if (status === 'restored' || status === 'empty' || status === 'unreadable') {
+  if (status === 'restored' || status === 'empty' || status === 'unreadable' || status === 'corrupt') {
     issues.push({ file, label: name, status, corruptFile, error });
     const why = status === 'unreadable' ? '讀不到（' + error + '），先唯讀，不會寫回'
+      : status === 'corrupt' ? '內容損毀（' + error + '），安全相關的檔案不會自動從備份還原，原檔保持不動、先唯讀'
       : status === 'restored' ? '內容損毀，已用上次啟動時的備份還原（之後的變動可能遺失）'
       : '內容損毀，而且沒有可用的備份，先用空白資料';
     console.error('⚠️ ' + name + why + (corruptFile ? '；壞掉的檔案保留在 ' + corruptFile : ''));
   }
-  box.readOnly = status === 'unreadable' || writeBackFailed || ((status === 'restored' || status === 'empty') && !corruptFile); // 壞檔沒辦法保留下來：也不寫，免得蓋掉
+  box.readOnly = status === 'unreadable' || status === 'corrupt' || writeBackFailed || ((status === 'restored' || status === 'empty') && !corruptFile); // 壞檔沒辦法保留下來：也不寫，免得蓋掉
   box.save = (obj) => {
     if (box.readOnly) throw new Error(name + '目前唯讀（啟動時讀不到原檔，避免蓋掉它）');
     writeFileAtomic(file, JSON.stringify(obj === undefined ? box.data : obj, null, 2));
@@ -84,9 +92,10 @@ function open(file, { defaults, validate, label } = {}) {
 }
 
 // 給 server.js：哪些檔案出過狀況（一句話）
-function issueText() {
-  if (!issues.length) return '';
-  return issues.map((i) => i.label + (i.status === 'unreadable' ? '讀不到（唯讀中）' : i.status === 'restored' ? '損毀，已用備份還原' : '損毀且沒有備份，資料可能遺失')).join('；');
+function issueText(exclude = []) {
+  const list = issues.filter((i) => !exclude.includes(i.file));
+  if (!list.length) return '';
+  return list.map((i) => i.label + (i.status === 'unreadable' ? '讀不到（唯讀中）' : i.status === 'corrupt' ? '損毀（沒有自動還原，唯讀中）' : i.status === 'restored' ? '損毀，已用備份還原' : '損毀且沒有備份，資料可能遺失')).join('；');
 }
 
 module.exports = { open, writeFileAtomic, issues: () => issues.slice(), issueText, _reset: () => { issues.length = 0; } };

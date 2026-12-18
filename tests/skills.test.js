@@ -11,7 +11,7 @@ const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 const sk = require('../skills');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 做一個 GitHub 風格的 tar（最上層是 owner-repo-sha/），支援長檔名（pax）與符號連結
@@ -132,7 +132,7 @@ test('request → review → approve → install / replace / remove through the 
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'skill-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_CONFIG_DIR: home,
-      SKILL_TARBALL_BASE: ghBase, CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '', MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
+      SKILL_TARBALL_BASE: ghBase, CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '', MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {

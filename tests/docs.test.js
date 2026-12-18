@@ -9,7 +9,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const docsLib = require('../docs');
 const todoLib = require('../todo');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function freePort() { return new Promise((resolve, reject) => { const s = net.createServer(); s.once('error', reject); s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => resolve(port)); }); }); }
@@ -168,7 +168,7 @@ const fs = require('fs'); let inp = ''; process.stdin.on('data', (d) => (inp += 
   const log = path.join(dir, 'runs.log'); fs.writeFileSync(log, '');
   const port = await freePort();
   const proc = spawn(process.execPath, ['server.js'], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'docs-test-password-long', CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'docs-test-password-long', CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
       MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1', DOC_ALLOWED_ROOTS: lib.top } });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => { if (proc.exitCode === null) { proc.kill(); await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(3000)]); } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 }); fs.rmSync(path.dirname(lib.top), { recursive: true, force: true }); });

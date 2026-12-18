@@ -14,7 +14,7 @@ const todo = require('../todo');
 const { makeEnv, iso, Sheet } = require('./helpers/fakegoogle');
 const { makeXlsx } = require('./helpers/makexlsx');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('parseReply: action lines, options, aliases; text is stripped of markers', () => {
@@ -292,7 +292,7 @@ test('LINE group → agy → Google Sheet, end to end', { timeout: 150000 }, asy
   const port = await freePort(), linePort = await freePort();
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'todo-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: '', CODEX_BIN: '', AGY_BIN: path.join(bin, 'agy'),
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'todo-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: '', CODEX_BIN: '', AGY_BIN: binPath(bin, 'agy'),
       LINE_API_BASE: 'http://127.0.0.1:' + api.address().port, LINE_PORT: String(linePort), LINE_GROUP_RATE_MAX: '40', AGENT_MD_POLL_MS: '150', AGENT_SAFE_ROOT: path.join(dir, '..', path.basename(dir) + '-safe'), TODO_URL_ANY: '1', MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });

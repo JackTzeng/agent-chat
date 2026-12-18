@@ -43,7 +43,8 @@ async function boot(t, prepare) {
   assert.equal(r.status, 200, stderr);
   const cookie = r.headers.get('set-cookie').split(';')[0];
   const api = async (p) => (await fetch(base + p, { headers: { Cookie: cookie } })).json();
-  return { dir, api, stderr: () => stderr };
+  const post = async (p, body) => fetch(base + p, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { dir, api, post, password, stderr: () => stderr };
 }
 
 test('壞掉的 state.json：保留壞檔、用備份還原、整個專案先暫停', async (t) => {
@@ -87,4 +88,48 @@ test('對話紀錄：舊的 .json 自動轉成 .jsonl；寫到一半的最後一
   assert.ok(fs.existsSync(path.join(dir, 'data', 'history', 'hikari.json.migrated')), '舊檔改名保留');
   assert.equal(fs.readFileSync(path.join(dir, 'data', 'history', 'hikari.jsonl'), 'utf8').trim().split('\n').length, 2, '一則一行');
   assert.deepEqual((await api('/api/history/kai')).history.map((m) => m.text), ['完整的一行'], '壞掉的最後一行跳過，不會整份不見');
+});
+
+// ---------- v3.58.0：安全相關的檔案壞了不自動還原 ----------
+test('agents.json 壞掉：不啟動、原檔不動、不從備份還原', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-state-'));
+  copyServer(dir, ['agents.example.json']);
+  fs.mkdirSync(path.join(dir, 'public')); fs.writeFileSync(path.join(dir, 'public', 'index.html'), '<h1>test</h1>');
+  const broken = '{"agents": [{"id": "a"';
+  fs.writeFileSync(path.join(dir, 'agents.json'), broken);
+  fs.writeFileSync(path.join(dir, 'agents.json.bak'), JSON.stringify({ agents: [] }));
+  const proc = spawn(process.execPath, ['server.js'], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(await freePort()), ACCESS_TOKEN: 'state-test-password-long', AGENTCHAT_NO_UPDATE_CHECK: '1' } });
+  let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
+  const code = await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(15000).then(() => 'timeout')]);
+  if (code === 'timeout') proc.kill();
+  assert.equal(code, 78, '不啟動（78：啟動器不會退回舊版）');
+  assert.match(stderr, /agents\.json/);
+  assert.match(stderr, /不會自動用備份還原/);
+  assert.equal(fs.readFileSync(path.join(dir, 'agents.json'), 'utf8'), broken, '原檔不動');
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+});
+
+test('allowed-roots.json 壞掉：照常啟動但不用它（少給不多給）、暫停、網頁不能改、原檔不動', async (t) => {
+  const broken = '{"roots": ["C:\\\\old"';
+  const { dir, api, post, password } = await boot(t, (d) => {
+    fs.writeFileSync(path.join(d, 'data', 'allowed-roots.json'), broken);
+    fs.writeFileSync(path.join(d, 'data', 'allowed-roots.json.bak'), JSON.stringify({ roots: [os.tmpdir()] }));
+  });
+  assert.ok(!(await api('/api/allowed-roots')).roots.some((r) => r.from === 'web'), '不從備份帶回白名單');
+  const ps = await api('/api/pause');
+  assert.match(ps.pauses[0].reason, /allowed-roots\.json/);
+  const r = await post('/api/allowed-roots', { path: fs.mkdtempSync(path.join(os.tmpdir(), 'ac-root-')), password });
+  assert.equal(r.status, 409);
+  assert.equal(fs.readFileSync(path.join(dir, 'data', 'allowed-roots.json'), 'utf8'), broken, '原檔不動');
+});
+
+test('timers.json 壞掉：伺服器保留壞檔、用備份還原並整個專案暫停', async (t) => {
+  const { dir, api } = await boot(t, (d) => {
+    fs.writeFileSync(path.join(d, 'data', 'timers.json'), '{"seq": 3, "timers": [');
+    fs.writeFileSync(path.join(d, 'data', 'timers.json.bak'), JSON.stringify({ seq: 3, timers: [], proposals: [] }));
+  });
+  const ps = await api('/api/pause');
+  assert.match(ps.pauses[0].reason, /timers\.json/);
+  assert.ok(fs.readdirSync(path.join(dir, 'data')).some((f) => f.startsWith('timers.json.corrupt-')));
 });

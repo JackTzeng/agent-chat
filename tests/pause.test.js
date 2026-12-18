@@ -10,7 +10,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const MOCK_CLAUDE = `#!/usr/bin/env node
@@ -58,7 +58,7 @@ test('pause and resume the project', { timeout: 120000 }, async (t) => {
     proc = spawn(process.execPath, ['server.js'], {
       cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'pause-test-password-long', TELEGRAM_BOT_TOKEN: '', AGENTCHAT_TIMER_TICK_MS: '300',
-        CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
+        CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
     });
     proc.stderr.on('data', (s) => { stderr += s; });
     for (let i = 0; i < 200; i++) { try { if ((await fetch(base + '/')).status === 200) break; } catch {} await sleep(50); }

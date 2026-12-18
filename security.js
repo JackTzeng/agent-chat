@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const jsonstore = require('./jsonstore');
 
 const hours = (n) => n * 60 * 60 * 1000;
 const SESSION_TTL = hours(24);
@@ -252,7 +253,12 @@ function createSecurity({ root, dataDir, host, port, env = process.env, log = co
   // 🔐 網頁上加的白名單（data/allowed-roots.json）：要輸入登入密碼才加得進去；跟 AGENT_ALLOWED_ROOTS 同一套檢查，
   // 另外不能是程式資料夾裡面（除了預設的 workspace）——data/ 有密鑰。啟動時載入，不存在的先略過
   const webRootsFile = path.join(dataDir, 'allowed-roots.json');
-  let webRoots = []; try { webRoots = (JSON.parse(fs.readFileSync(webRootsFile, 'utf8')).roots || []).map(String); } catch {}
+  // 🔐 v3.58.0：檔案壞了不從備份還原（可能帶回你刪掉的資料夾），也不會被下一次新增蓋掉：這次啟動先不用網頁白名單（少給、不多給），新增／移除會說明原因
+  const rootsBox = jsonstore.open(webRootsFile, {
+    defaults: { roots: [] }, restore: false, label: '資料夾白名單 allowed-roots.json',
+    validate: (d) => { const roots = d.roots == null ? [] : d.roots; if (!Array.isArray(roots) || !roots.every((x) => typeof x === 'string')) throw new Error('roots 格式不對'); return { ...d, roots }; },
+  });
+  let webRoots = rootsBox.data.roots.slice();
   function rootCheck(raw) {
     const p = String(raw || '').trim();
     if (!p || !path.isAbsolute(p)) throw Object.assign(new Error('請填完整路徑（例如 D:\\資料 或 \\\\伺服器\\共用）'), { status: 400 });
@@ -265,7 +271,10 @@ function createSecurity({ root, dataDir, host, port, env = process.env, log = co
     return real;
   }
   for (const w of webRoots) { try { const r = rootCheck(w); if (!allowedRoots.includes(r)) allowedRoots.push(r); } catch { missingRoots.push(w); } }
-  const saveWebRoots = () => { fs.writeFileSync(webRootsFile + '.tmp', JSON.stringify({ roots: webRoots }, null, 2) + '\n', { mode: 0o600 }); fs.renameSync(webRootsFile + '.tmp', webRootsFile); };
+  const saveWebRoots = (list = webRoots) => {
+    if (rootsBox.readOnly) throw Object.assign(new Error('資料夾白名單檔 ' + webRootsFile + ' 啟動時' + (rootsBox.status === 'corrupt' ? '內容損毀' : '讀不到') + '，為了不蓋掉它，暫時不能在網頁修改。請檢查或刪除這個檔案後重新啟動'), { status: 409 });
+    fs.writeFileSync(webRootsFile + '.tmp', JSON.stringify({ roots: list }, null, 2) + '\n', { mode: 0o600 }); fs.renameSync(webRootsFile + '.tmp', webRootsFile);
+  };
   // 重要動作要再輸入一次登入密碼（跟改密碼共用失敗次數限制）
   function verifyPassword(req, supplied) {
     const key = (req && req.socket && req.socket.remoteAddress) || 'unknown', now = Date.now(), entry = failures.get(key);
@@ -278,15 +287,15 @@ function createSecurity({ root, dataDir, host, port, env = process.env, log = co
   function addAllowedRoot(req, raw, supplied) {
     verifyPassword(req, supplied);
     const r = rootCheck(raw);
+    if (!webRoots.includes(r)) { saveWebRoots(webRoots.concat(r)); webRoots.push(r); } // 先存成功才生效
     if (!allowedRoots.includes(r)) allowedRoots.push(r);
-    if (!webRoots.includes(r)) { webRoots.push(r); saveWebRoots(); }
     log('🔐 白名單新增（網頁，已驗證密碼）：' + r);
     return r;
   }
   function removeAllowedRoot(raw) {
     const r = String(raw || '');
     if (!webRoots.includes(r)) throw Object.assign(new Error('只能移除在網頁上加的（local-settings.txt 裡的請到那裡改）'), { status: 400 });
-    webRoots = webRoots.filter((x) => x !== r); saveWebRoots();
+    saveWebRoots(webRoots.filter((x) => x !== r)); webRoots = webRoots.filter((x) => x !== r);
     const i = allowedRoots.indexOf(r); if (i >= 0) allowedRoots.splice(i, 1);
     return r;
   }

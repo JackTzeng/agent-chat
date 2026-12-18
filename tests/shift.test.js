@@ -8,7 +8,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 
 const MOCK_CLAUDE = `#!/usr/bin/env node
 const fs = require('fs');
@@ -62,7 +62,7 @@ test('auto shift writes a handover note and starts a fresh session', { timeout: 
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'shift-test-password-long', TELEGRAM_BOT_TOKEN: '',
-      CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'codex'), MOCKLOG: log, CODEX_HOME: codexHome,
+      CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: binPath(bin, 'codex'), MOCKLOG: log, CODEX_HOME: codexHome,
       AGENT_ENV_ALLOWLIST: 'MOCKLOG' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });

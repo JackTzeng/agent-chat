@@ -10,7 +10,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { extractTags, cleanChecks } = require('../harness');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 
 test('extractTags finds lesson and decision lines only at line start', () => {
   const t = extractTags('做完了\n【守則建議】交接前先跑測試\n【守則建議→許代書】先讀 PLAN.md\n【守則建議（給 開發組）】用 UTF-8\n- **【決策】** 用 SQLite\n文中提到【決策】不算');
@@ -81,7 +81,7 @@ test('task flow with sensors, lessons, memory, budget and observability', { time
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'harness-test-password-long', TELEGRAM_BOT_TOKEN: '',
-      CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'codex'), MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG' },
+      CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: binPath(bin, 'codex'), MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {

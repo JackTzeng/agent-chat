@@ -8,7 +8,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 
 // 假的 Claude：依目前階段回覆；每輪睡 600ms，方便檢查是否同時進行
 const MOCK = `#!/usr/bin/env node
@@ -56,7 +56,7 @@ test('teams: migration, parallel tasks across teams, per-team turn taking', { ti
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'teams-test-password-long', TELEGRAM_BOT_TOKEN: '',
-      CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'claude'), MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG' },
+      CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: binPath(bin, 'claude'), MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {

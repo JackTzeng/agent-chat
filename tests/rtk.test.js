@@ -8,7 +8,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 假的 rtk：依環境變數決定 hook 的回應
@@ -82,7 +82,7 @@ test('only checked Claude team members get the rtk hook', { timeout: 60000 }, as
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'rtk-test-password-long', TELEGRAM_BOT_TOKEN: '',
-      CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', RTK_BIN: path.join(bin, 'rtk'), MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
+      CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', RTK_BIN: path.join(bin, 'rtk'), MOCKLOG: log, AGENT_ENV_ALLOWLIST: 'MOCKLOG', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => {

@@ -28,6 +28,8 @@ function run() {
     child = null;
     if (code === RESTART) { console.log('\n🔄 重新啟動中…\n'); return setTimeout(run, 800); }
     const pending = read(PENDING);
+    // 78＝資料檔讀不到／損毀而拒絕啟動（v3.58.0）：不是新版本的錯，退回舊版反而可能讓舊版把資料檔當成全新的蓋掉
+    if (code === 78) { console.log('\n⚠️ 資料檔有狀況，伺服器沒有啟動（見上面的說明）。處理好之後再重新執行 start.bat。\n'); return process.exit(78); }
     if (pending && pending.from && code !== 0 && Date.now() - t0 < 60000) {
       console.log('\n⚠️ 更新後的新版本無法啟動，退回更新前的版本（' + String(pending.from).slice(0, 7) + '）…\n');
       const r = spawnSync('git', ['reset', '--keep', pending.from], { cwd: ROOT, encoding: 'utf8', windowsHide: true });

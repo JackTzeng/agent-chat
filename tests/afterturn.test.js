@@ -8,7 +8,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 
 // 假的 Claude（工作資料夾＝成員的資料夾）：ADD＝在沙箱裡記帳（改帳本檔）；TAMPER＝偷改同步程式；其他＝只回話
 const MOCK_CLAUDE = `#!/usr/bin/env node
@@ -52,7 +52,7 @@ test('每輪結束後執行（沙箱外）', { skip: process.platform === 'win32
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, 'claude'), MOCK_CLAUDE, { mode: 0o755 });
   const port = await freePort();
   const proc = spawn(process.execPath, ['server.js'], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'afterturn-test-password', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '', AGENTCHAT_NO_UPDATE_CHECK: '1' } });
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'afterturn-test-password', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '', AGENTCHAT_NO_UPDATE_CHECK: '1' } });
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   t.after(async () => { if (proc.exitCode === null) { proc.kill(); await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(3000)]); } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 }); });
   const base = 'http://127.0.0.1:' + port;

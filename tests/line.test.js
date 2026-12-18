@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const line = require('../line');
 const source = path.resolve(__dirname, '..');
-const { copyServer } = require('./_files');
+const { copyServer, binPath } = require('./_files');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('helpers: signature, plain text, chunking, reply text, public url', () => {
@@ -114,7 +114,7 @@ test('LINE bot through the real server', { timeout: 120000 }, async (t) => {
   const port = await freePort(), linePort = await freePort();
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'line-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ACCESS_TOKEN: 'line-test-password-long', TELEGRAM_BOT_TOKEN: '', CLAUDE_BIN: binPath(bin, 'claude'), CODEX_BIN: '', AGY_BIN: '',
       LINE_API_BASE: apiBase, LINE_PORT: String(linePort), CLOUDFLARED_BIN: path.join(bin, 'cloudflared'), AGENTCHAT_TIMER_TICK_MS: '300', LINE_REACH_CHECK: '0', LINE_RETRY_MS: '100', LINE_REACH_MS: '1500', LINE_ALLOW_HTTP: '1',
       MOCKLOG: log, MOCKCREDS: creds, LEAKGUARD_FILES: creds, AGENT_ENV_ALLOWLIST: 'MOCKLOG,MOCKCREDS', AGENTCHAT_NO_UPDATE_CHECK: '1' },
   });
