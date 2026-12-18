@@ -31,18 +31,18 @@
 - `routes/*.js` 🧭 HTTP 路由（v3.59.0 開始從 server.js 拆出：timers／diag／update／tasks／harness）：`module.exports = (d) => async (req, res, p, url) => true|false`，只拿 server.js `routeDeps` 裡它要用的東西；server.js 的主處理函式先問 `ROUTES`。新的 API 請放這裡，不要再加進 server.js
 - `engines/*.js` 🔌 引擎 Adapter（v3.60.0）：`claude`／`codex`／`agy`／`openai` 各提供 `id`、`label`、`command(agent, sid, prompt, ctx)`、`parser(ctx)`（本地 LLM `virtual`，沒有 command）；`engines/index.js` 的 `create(ctx)`＝server.js `engines.command`／`engines.parser`（`buildCommand` 先過 `security.checkAgent`）。**Adapter 不放權限判斷**（caps／capview）
 - `runresult.js` 📦 每一輪的統一結果 `of(run 或 done 事件)` → `{ status, text, errors, tools, stopped, usage }`；done 事件帶 `result`。任務／排程／維運用它，不要再自己翻 `segments`
-- `public/index.html` 單檔前端（內嵌 script）、`public/office.js` 辦公室畫面
+- `public/index.html` 前端外框（只有 HTML 結構，v3.61.0 起）；樣式 `public/css/app.css`；程式 `public/js/*.js`（一般 `<script>`、共用全域範圍、照 index.html 順序載入：`core`（$、esc、全域狀態、UI_VERSION）→ `chat` → `agentform` → `team` → `harness` → `status` → `events` → `channels` → `panels` → `app`（最後呼叫 `init()`）；**載入時就執行的程式只能用前面檔案定義的東西**，函式內部不限；新增檔案要加進 index.html，`tests/frontend.test.js` 會檢查）；`public/office.js` 辦公室畫面
 - `tests/*.test.js` 每個檔案獨立執行；詳細說明在 README.md、CHANGELOG.md
 
 ## 開發慣例
 - 不加任何 npm 相依套件；Node 18+。
-- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 38 檔全過。
+- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 39 檔全過。
 - 測試會把原始碼複製到暫存資料夾跑真的伺服器：清單由 `tests/_files.js` 自動列出 repo 根目錄所有 `.js`（`copyServer(dir, [其他檔案])`），新增模組**不用**再改測試檔；假 CLI 的環境變數用 `binPath(bin, 'claude')`（Windows 自動補 .cmd）；非 .js 的檔案（例如 `agents.example.json`、`templates/…`）才要在呼叫時列出。
 - 測試用「假 CLI」（`tests/*.test.js` 裡的 MOCK_*）加真的伺服器，環境變數：`CLAUDE_BIN`／`CODEX_BIN`／`AGY_BIN`、`AGENTCHAT_NO_UPDATE_CHECK=1`、`AGENT_ENV_ALLOWLIST`。
-- 發版：同步改 `server.js` 的 `VERSION`、`public/index.html` 的 `UI_VERSION`、`CHANGELOG.md`（最上面加一節）、必要時 `README.md`；commit 訊息用「v3.x.y：做了什麼」；推到 `main`。使用者在網頁按「⬆️ 更新／重新啟動」取得新版（updater 遇到已追蹤檔案被改動會拒絕更新，所以**開發請用另一個 clone，不要直接改正在跑的那個資料夾**）。
+- 發版：同步改 `server.js` 的 `VERSION`、`public/js/core.js` 的 `UI_VERSION` 與 `public/index.html` 每個 js／css 網址的 `?v=`、`CHANGELOG.md`（最上面加一節）、必要時 `README.md`；commit 訊息用「v3.x.y：做了什麼」；推到 `main`。使用者在網頁按「⬆️ 更新／重新啟動」取得新版（updater 遇到已追蹤檔案被改動會拒絕更新，所以**開發請用另一個 clone，不要直接改正在跑的那個資料夾**）。
 - `start.bat` 只能有 ASCII（cmd 讀 UTF-8 中文會出錯）；個人設定放 `local-settings.txt`（不進 git）。
 - 前端的視窗（modal）關閉只是隱藏，內容還在 DOM：收到 SSE 要重畫某個視窗時，用 `modalShowing(id)` 判斷，不要只看元素在不在（否則視窗會自己跳出來）。
-- 前端沒有建置步驟；改完 `public/index.html` 用抽出 `<script>` 後 `node --check` 檢查語法。
+- 前端沒有建置步驟；改完跑 `node --test tests/frontend.test.js`（每個 `public/js/*.js` 跑 `node --check`、確認都有載入、版本一致）。靜態檔回 `Cache-Control: no-cache`。
 - 安全底線：永不加入會略過權限的選項（`--dangerously-skip-permissions`、`bypassPermissions`）；使用者資料夾存取由 `security.js` 的允許清單管；機密不寫進回報（diag.js 會遮蔽）。
 
 ## 團隊守則（QA 審查報告建議，v3.59.0 起）

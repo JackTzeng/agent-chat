@@ -54,7 +54,9 @@ test('HTTP control-plane authentication, CSRF and downloadable HTML', { timeout:
     fs.rmSync(app.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
   });
   const { base, password, dir } = app;
-  let r = await fetch(base + '/api/config');
+  let r = await fetch(base + '/');
+  assert.equal(r.headers.get('cache-control'), 'no-cache', 'static files are revalidated (split frontend must not mix cached files)');
+  r = await fetch(base + '/api/config');
   assert.equal(r.status, 401, 'localhost is not implicitly privileged');
   r = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'token=' + password });
   assert.equal(r.status, 415);

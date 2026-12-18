@@ -20,7 +20,7 @@ Agent Chat 是在使用者 **Windows** 電腦本機執行的 Node.js 網頁介�
 
 ## 2. 硬限制（審查時當成需求，不要建議違反）
 
-1. **零 npm 相依套件**，Node 18+，沒有建置步驟。前端是一個大檔 `public/index.html`（內嵌 script）＋ `public/office.js`，`public/vendor/` 只有 marked 與 DOMPurify。
+1. **零 npm 相依套件**，Node 18+，沒有建置步驟。前端是 `public/index.html`（外框）＋ `public/css/app.css`＋ `public/js/*.js`（v3.61.0 拆開，仍沒有建置步驟）＋ `public/office.js`，`public/vendor/` 只有 marked 與 DOMPurify。
 2. **永不加入略過權限的選項**（`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access`）。`security.js` 的 `DANGEROUS_MODES` 會擋。
 3. repo 是**公開的**：不能提交密鑰、公司資料、真實人名、試算表 ID。
 4. 主要使用環境是 Windows（PowerShell／cmd）；`start.bat` 只能有 ASCII。
@@ -142,7 +142,7 @@ git clone https://github.com/JackTzeng/agent-chat && cd agent-chat
 for f in tests/*.test.js; do node --test $f || echo "FAIL $f"; done   # 25 檔應全過
 node server.js   # 第一次啟動會印出管理密碼；需要 agents.json（可從 agents.example.json 複製）
 ```
-前端語法檢查：把 `public/index.html` 的 `<script>` 抽出來，跑 `node --check`。
+前端語法檢查：`node --test tests/frontend.test.js`。
 
 ## 8. 希望得到的產出
 
