@@ -459,7 +459,7 @@ exports.create = function create(ctx) {
   function onDone(e) {
     const { timerId, timerRun, agent } = e;
     const res = e.result || runresult.of(e); // 📦 統一的執行結果
-    const stopped = res.stopped;
+    const stopped = !!e.stopped || res.stopped;   // 暫停（now）時 done 事件帶 stopped，run 本身沒標
     const t = byId(timerId);
     if (!t) return;
     // v3.57.1：舊的一輪（已經有新的一輪在跑）做完，不覆蓋新一輪的狀態
