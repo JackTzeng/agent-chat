@@ -31,7 +31,7 @@ test('one-click update, start.bat migration, rollback, restart and problem repor
   // 「GitHub」與開發用的 repo
   git(tmp, 'init', '--bare', '-b', 'main', remote);
   fs.mkdirSync(dev);
-  for (const f of FILES) fs.copyFileSync(path.join(source, f), path.join(dev, f));
+  for (const f of FILES) { fs.mkdirSync(path.dirname(path.join(dev, f)), { recursive: true }); fs.copyFileSync(path.join(source, f), path.join(dev, f)); }
   fs.mkdirSync(path.join(dev, 'public')); fs.writeFileSync(path.join(dev, 'public', 'index.html'), '<h1>test</h1>');
   git(dev, 'init', '-b', 'main'); git(dev, 'add', '-A'); git(dev, 'commit', '-qm', 'v1'); git(dev, 'remote', 'add', 'origin', remote); git(dev, 'push', '-q', 'origin', 'main');
   const oldVersion = (fs.readFileSync(path.join(dev, 'server.js'), 'utf8').match(/const VERSION = '([^']+)'/) || [])[1];

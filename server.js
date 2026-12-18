@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.58.0';
+const VERSION = '3.59.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -2299,6 +2299,9 @@ const publicAgent = (a) => ({
   caps: caps.of(a),
 });
 
+// 🧭 v3.59.0：HTTP 路由依功能拆到 routes/*.js（每個模組只拿到它要用的東西）
+const routeDeps = { send, readBody, timers, reporter, updater, runs, agentById, tasks, interject, harness, contextLoad, headerRefresh, AGENTS, rtkStatus };
+const ROUTES = ['timers', 'diag', 'update', 'tasks', 'harness'].map((n) => require('./routes/' + n)(routeDeps));
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -2340,58 +2343,9 @@ const server = http.createServer(async (req, res) => {
   let m0;
   try {
     if (p === '/api/info') return send(res, 200, { version: VERSION, started: STARTED_AT, idleLockMin: security.idleLockMin, passwordFromEnv: security.passwordFromEnv });
+    // 🧭 拆出去的路由（routes/*.js）：依序問，處理了就結束
+    for (const r of ROUTES) if (await r(req, res, p, url)) return;
 
-    // ---- ⏰ 排程 ----
-    if (p === '/api/timers' && req.method === 'GET') return send(res, 200, timers.snapshot());
-    if (p === '/api/timers' && req.method === 'POST') { try { return send(res, 200, timers.create(await readBody(req))); } catch (e) { return send(res, e.code === 'SAVE_FAILED' ? 500 : 400, { error: e.message }); } }
-    if ((m0 = p.match(/^\/api\/timers\/proposals\/(\d+)(\/accept)?$/))) {
-      try {
-        if (req.method === 'POST' && m0[2]) return send(res, 200, timers.acceptProposal(m0[1], await readBody(req)));
-        if (req.method === 'DELETE' && !m0[2]) { timers.dismissProposal(m0[1]); return send(res, 200, { ok: true }); }
-      } catch (e) { return send(res, e.code === 'SAVE_FAILED' ? 500 : 400, { error: e.message }); }
-    }
-    if ((m0 = p.match(/^\/api\/timers\/(\d+)(\/run|\/enable|\/disable|\/repin)?$/))) {
-      try {
-        if (req.method === 'PUT' && !m0[2]) return send(res, 200, timers.update(m0[1], await readBody(req)));
-        if (req.method === 'DELETE' && !m0[2]) { timers.remove(m0[1]); return send(res, 200, { ok: true }); }
-        if (req.method === 'POST' && m0[2] === '/repin') return send(res, 200, timers.approvePrecheck(m0[1])); // 🔒 看過被改的腳本後重新核准
-        if (req.method === 'POST' && m0[2] === '/run') return send(res, 200, { result: timers.runNow(m0[1]) });
-        if (req.method === 'POST' && m0[2]) return send(res, 200, timers.setEnabled(m0[1], m0[2] === '/enable'));
-      } catch (e) { return send(res, e.code === 'SAVE_FAILED' ? 500 : 400, { error: e.message }); }
-    }
-
-    // ---- 🐞 問題回報 ----
-    if (p === '/api/diag/client-error' && req.method === 'POST') { reporter.clientError(await readBody(req), req.headers['user-agent']); return send(res, 200, { ok: true }); }
-    if (p === '/api/diag/report' && req.method === 'POST') {
-      const body = await readBody(req);
-      const r = await reporter.makeReport({ description: String(body.description || '').slice(0, 4000), agentId: body.agentId || '', taskId: Number(body.taskId) || null,
-        includeChat: body.includeChat === true, uiVersion: String(body.uiVersion || ''), userAgent: req.headers['user-agent'], via: '網頁' });
-      return send(res, 200, { name: r.name, size: r.size, path: r.file });
-    }
-    if (p === '/api/diag/reports' && req.method === 'GET') return send(res, 200, { dir: reporter.REP_DIR, reports: reporter.listReports() });
-    if ((m0 = p.match(/^\/api\/diag\/reports\/([\w.-]+)$/)) && req.method === 'GET') {
-      const f = reporter.reportPath(m0[1]);
-      if (!f) return send(res, 404, { error: '找不到這份回報' });
-      res.setHeader('Content-Disposition', 'attachment; filename="' + m0[1] + '"');
-      return send(res, 200, fs.readFileSync(f), 'text/markdown; charset=utf-8');
-    }
-
-    // ---- ⬆️ 更新與重新啟動 ----
-    if (p === '/api/update' && req.method === 'GET') return send(res, 200, { ...updater.status(), busy: [...runs.keys()].map((id) => (agentById(id) || {}).name || id), tasks: tasks.actives().length });
-    if (p === '/api/update/check' && req.method === 'POST') return send(res, 200, await updater.check());
-    if (p === '/api/update/failed' && req.method === 'DELETE') { updater.clearFailed(); return send(res, 200, { ok: true }); }
-    if (p === '/api/update' && req.method === 'POST') {
-      try {
-        const r = await updater.update('網頁');
-        if (r.upToDate) return send(res, 200, r);
-        try { updater.restart(); } catch (e) { return send(res, 200, { ...r, restarting: false, note: e.message }); }
-        return send(res, 200, { ...r, restarting: true });
-      } catch (e) { return send(res, 409, { error: e.message }); }
-    }
-    if (p === '/api/restart' && req.method === 'POST') {
-      try { updater.restart(); } catch (e) { return send(res, 409, { error: e.message }); }
-      return send(res, 200, { restarting: true });
-    }
     if (p === '/api/agents' && req.method === 'GET') return send(res, 200, AGENTS.map(publicAgent));
 
     // ---- Telegram 設定（網頁上貼 token、產生配對碼）----
@@ -2641,52 +2595,6 @@ const server = http.createServer(async (req, res) => {
       for (let i = pending.length - 1; i >= 0; i--) if (pending[i].agentId === m0[1]) pending.splice(i, 1);
       broadcast({ agentId: '*', kind: 'queue' });
       return send(res, 200, { ok: true });
-    }
-    // ---- 插話 ----
-    if ((m0 = p.match(/^\/api\/interject\/([\w-]+)$/)) && req.method === 'POST') {
-      const agent = agentById(m0[1]);
-      if (!agent) return send(res, 404, { error: '找不到成員' });
-      const { text } = await readBody(req);
-      if (!String(text || '').trim()) return send(res, 400, { error: '訊息是空的' });
-      return send(res, 200, { ok: true, result: interject(agent, String(text), 'web') });
-    }
-    // ---- 任務 ----
-    if (p === '/api/tasks' && req.method === 'GET') return send(res, 200, { active: tasks.active() || null, actives: tasks.actives(), tasks: tasks.list() });
-    if (p === '/api/tasks' && req.method === 'POST') {
-      const { goal, teamId, criteria, memberId } = await readBody(req);
-      try { const t = tasks.start(goal, 'web', teamId, { criteria, memberId }); return send(res, 200, { ok: true, id: t.id }); }
-      catch (e) { return send(res, 400, { error: e.message }); }
-    }
-    if ((m0 = p.match(/^\/api\/tasks\/(\d+)$/)) && req.method === 'GET') {
-      const d = tasks.detail(m0[1]); return d ? send(res, 200, d) : send(res, 404, { error: '找不到任務' });
-    }
-    if ((m0 = p.match(/^\/api\/tasks\/(\d+)\/(approve|reject|reply|stop|note)$/)) && req.method === 'POST') {
-      const body = await readBody(req);
-      try {
-        if (m0[2] === 'approve') tasks.approve(m0[1], body.note);
-        else if (m0[2] === 'reject') tasks.reject(m0[1], body.feedback);
-        else if (m0[2] === 'reply') { if (!String(body.text || '').trim()) throw new Error('訊息是空的'); tasks.reply(m0[1], body.text, 'web'); }
-        else if (m0[2] === 'note') { if (!String(body.text || '').trim()) throw new Error('訊息是空的'); tasks.addNote(m0[1], body.text, 'web'); }
-        else tasks.stop(m0[1]);
-        return send(res, 200, { ok: true });
-      } catch (e) { return send(res, 400, { error: e.message }); }
-    }
-    // ---- Harness：守則、守則建議、專案記憶、觀測紀錄 ----
-    if (p === '/api/harness' && req.method === 'GET') return send(res, 200, { ...harness.snapshot(), stats: harness.stats(url.searchParams.get('days') || 7), contextLoad: contextLoad(), headerRefresh: headerRefresh(), rtk: AGENTS.some((a) => a.rtk) ? rtkStatus(false) : null });
-    if (p.startsWith('/api/harness/') && req.method !== 'GET') {
-      const body = req.method === 'DELETE' ? {} : await readBody(req);
-      try {
-        if (p === '/api/harness/guides' && req.method === 'POST') return send(res, 200, harness.addGuide(body.text, body.scope, 'user'));
-        if ((m0 = p.match(/^\/api\/harness\/guides\/(\d+)$/))) {
-          if (req.method === 'PUT') return send(res, 200, harness.updateGuide(m0[1], { text: body.text, scope: body.scope, pinned: body.pinned, off: body.off }));
-          if (req.method === 'DELETE') { harness.deleteGuide(m0[1]); return send(res, 200, { ok: true }); }
-        }
-        if ((m0 = p.match(/^\/api\/harness\/proposals\/(\d+)\/accept$/)) && req.method === 'POST') return send(res, 200, harness.acceptProposal(m0[1], body.text, body.scope));
-        if ((m0 = p.match(/^\/api\/harness\/proposals\/(\d+)$/)) && req.method === 'DELETE') { harness.dismissProposal(m0[1]); return send(res, 200, { ok: true }); }
-        if (p === '/api/harness/memory' && req.method === 'POST') return send(res, 200, harness.addMemory('note', body.text, null, null, body.team || ''));
-        if ((m0 = p.match(/^\/api\/harness\/memory\/(\d+)$/)) && req.method === 'DELETE') { harness.deleteMemory(m0[1]); return send(res, 200, { ok: true }); }
-      } catch (e) { return send(res, 400, { error: e.message }); }
-      return send(res, 404, { error: '找不到' });
     }
     if ((m0 = p.match(/^\/api\/shift\/([\w-]+)$/)) && req.method === 'POST') {
       const a = agentById(m0[1]); if (!a) return send(res, 404, { error: '找不到這位成員' });

@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SOURCE = path.resolve(__dirname, '..');
-const SERVER_FILES = fs.readdirSync(SOURCE).filter((f) => f.endsWith('.js')).sort();
+const SERVER_FILES = fs.readdirSync(SOURCE).filter((f) => f.endsWith('.js')).sort()
+  .concat(fs.existsSync(path.join(SOURCE, 'routes')) ? fs.readdirSync(path.join(SOURCE, 'routes')).filter((f) => f.endsWith('.js')).sort().map((f) => 'routes/' + f) : []); // 🧭 v3.59.0 拆出去的路由
 
 // extra：其他要一起複製的檔案（例如 agents.example.json），路徑相對於 repo 根目錄
 function copyServer(dir, extra = []) {
