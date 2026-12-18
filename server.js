@@ -1359,7 +1359,7 @@ function startRun(agent, userText, opts = {}) {
     if (quotaStop) agyQuotaNotifySender(agent, opts, userText);
     broadcast({ agentId: agent.id, kind: 'segment', segment: run.segments[0] });
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
     if (opts.taskId) tasks.onTurnDone(agent, run, opts, null);
     setImmediate(pump);
     return;
@@ -1373,7 +1373,7 @@ function startRun(agent, userText, opts = {}) {
     run.outcome = 'error';
     broadcast({ agentId: agent.id, kind: 'segment', segment: run.segments[0] });
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
     if (opts.taskId) tasks.onTurnDone(agent, run, opts, null);
     setImmediate(pump);
     return;
@@ -1463,7 +1463,7 @@ function startRun(agent, userText, opts = {}) {
       // 專案暫停（立刻停）：這一輪先停下，記下來，重啟時接著做
       emit({ kind: 'tool', text: '⏸ 專案暫停，這一輪先停下（重啟後會接著做）' });
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: true, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: true, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
       if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停', run, 'paused');
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
@@ -1479,7 +1479,7 @@ function startRun(agent, userText, opts = {}) {
       const urgent = run.interrupt.urgent;
       emit({ kind: 'tool', text: urgent ? '⚡ 收到 ' + ((agentById(urgent.opts.from) || {}).name || '同事') + ' 的緊急派工，這一輪先暫停' : '⚡ 使用者插話，這一輪先暫停' });
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: null, stopped: false, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: null, stopped: false, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
       if (opts.taskId) tasks.noteInterrupt(agent, opts, before, urgent ? urgent.text : run.interrupt.text, run, 'interrupted');
       if (agent.engine === 'codex') setTimeout(readCodexUsage, 500);
       if (urgent) {
@@ -1511,7 +1511,7 @@ function startRun(agent, userText, opts = {}) {
       const note = run.segments.filter((s) => s.type === 'text').map((s) => s.text).join('\n\n').trim();
       if (!run.stopped) finishShift(agent, key, run, note);
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId, shift: true, pauseNote: !!opts.pauseNote });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId, shift: true, pauseNote: !!opts.pauseNote });
       pump();
       return;
     }
@@ -1521,9 +1521,9 @@ function startRun(agent, userText, opts = {}) {
     // 🔒 信任等級（opts.trust）：'group'＝群組裡的同事（已核准，但不是管理者本人）。這一輪的回覆可能被群組裡的話誘導，
     //    只做應用允許的事（例如待辦依成員權限寫表），不做管理者等級的動作：不自動轉交、不收【決策】、不收排程／Skill 提案。
     //    新的通訊管道只要在 dispatch 時標上 trust，就自動套用；不要再用管道名稱判斷
-    const groupTurn = opts.trust === 'group' || !!(opts.line && opts.line.group);
+    const rules = capview.turnRules(agent, opts, actionFacts(agent)); // 🔒 轉交、交還、守則／決策：唯一判斷在 capview.js
     const guard = (what, fn) => { try { fn(); } catch (e) { console.error(what + '失敗：', e); emit({ kind: 'tool', text: '⚠️ ' + what + '失敗：' + e.message }); } };
-    if (!opts.taskId && replyText && !run.stopped && !agent.standalone && !groupTurn && !isLocal) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
+    if (rules.lessons && replyText && !run.stopped) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
     // 🛡 Skill 審查員的判定（只認派給它的那一則、而且它還是唯讀成員；沒正常結束不算）
     if (opts.skillReview && replyText && !run.stopped && run.outcome === 'ok') guard('Skill 審查判定', () => {
       if (!mods.has(agent, 'skillReview') || caps.of(agent).acts) return emit({ kind: 'tool', text: '🛡 不採用這個審查：' + agent.name + ' 不是唯讀的 Skill 審查員' });
@@ -1550,7 +1550,7 @@ function startRun(agent, userText, opts = {}) {
       } catch (e) { emit({ kind: 'tool', text: '📋 ⚠️ 寫入待辦失敗：' + e.message }); }
     }
     const targets = opts.taskId || run.stopped || run.outcome !== 'ok' || !replyText ? [] : findMentions(agent, replyText); // 出錯的那一輪不轉交（部分回覆可能不完整）
-    if (groupTurn && targets.length) {
+    if (rules.group && targets.length) {
       emit({ kind: 'tool', text: '🔒 群組訊息觸發的這一輪不會自動轉交（沒有交給 ' + targets.map((t) => t.name).join('、') + '）。需要的話請你自己轉交。' });
       targets.length = 0;
     }
@@ -1559,11 +1559,12 @@ function startRun(agent, userText, opts = {}) {
         targets.map((t) => t.name).join('、') + '。需要的話請你手動接手。' });
     }
     // 🖥 本地 LLM：不自己轉交，回覆一律交還派工的同事（例如劇組導演）；群組那一輪、出錯的那一輪不交還
-    const giveBack = isLocal && opts.from && !opts.taskId && !groupTurn && run.outcome === 'ok' && replyText ? agentById(opts.from) : null;
+    if (!rules.relay) targets.length = 0;
+    const giveBack = rules.giveBack && run.outcome === 'ok' && replyText ? agentById(opts.from) : null;
     if (giveBack && hops >= maxHops()) emit({ kind: 'tool', text: '⛔ 已達自動轉交上限（' + maxHops() + ' 次），回覆沒有交還給 ' + giveBack.name });
     else if (giveBack) targets.push(giveBack);
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
 
     if (opts.taskId && !run.silentStop) tasks.onTurnDone(agent, run, opts, before);
     if (hops < maxHops()) for (const t of targets) dispatch(t, replyText, { from: agent.id, hops: hops + 1 });

@@ -27,6 +27,21 @@ function actionPolicy(agent, h = {}) {
 }
 const allowAction = (agent, key, opts, h) => { const p = actionPolicy(agent, h)[key]; return !!p && (isGroupTurn(opts) ? p.group : p.web); };
 
+// 🔒 一輪結束後，系統替這一輪做的「跟著回覆走」的事（v3.59.0 從 server.js close handler 收進來，唯一判斷）：
+//  - relay：回覆裡 @ 同事 → 自動轉交。群組那一輪不轉交（回覆可能被群組裡的話誘導）；本地 LLM 不自己轉交
+//  - giveBack：本地 LLM 的回覆交還派工的同事（例如劇組導演）；群組那一輪不交還
+//  - lessons：收【守則建議】【決策】（同 actionPolicy.lessons）
+// 「這一輪有沒有正常結束」「有沒有被停止」由 server.js 決定，這裡只管場合與成員
+function turnRules(agent, opts = {}, h = {}) {
+  const a = agent || {}, group = isGroupTurn(opts), local = a.engine === 'openai';
+  return {
+    group,
+    relay: !group && !local && !opts.taskId,
+    giveBack: local && !group && !opts.taskId && !!opts.from,
+    lessons: allowAction(a, 'lessons', opts, h) && !opts.taskId,
+  };
+}
+
 const ACTIONS = [
   { key: 'todo', label: '【待辦】新增／更新／撤銷、【選項】', what: '系統檢查權限後寫進 Google Sheet', told: 'persona' },
   { key: 'schedule', label: '【排程建議】', what: '變成排程提案，你核准才生效', told: 'policy' },
@@ -95,4 +110,4 @@ function build(agent, h = {}) {
   return { id: a.id, name: a.name, kind: a.standalone ? '獨立成員' : '小組成員', data, actions, tools, cli, channels, warnings };
 }
 
-module.exports = { build, actionPolicy, allowAction, isGroupTurn, ACTIONS };
+module.exports = { build, actionPolicy, allowAction, isGroupTurn, turnRules, ACTIONS };

@@ -1,4 +1,5 @@
 'use strict';
+const capview = require('./capview');
 // 🔧 維運：讓一位成員（例如「維修工程師」）照顧其他成員（例如 LINE 群組的 bot）。
 //
 // 安全設計（跟待辦管家一樣：AI 只寫動作行，系統檢查後才執行）：
@@ -130,6 +131,11 @@ function create(ctx) {
     const m = e.agent; if (!m || !Array.isArray(m.maintains) || !m.maintains.length) return;
     const text = (e.segments || []).filter((s) => s.type === 'text').map((s) => s.text).join('\n\n');
     const ps = parseProposals(text); if (!ps.length) return;
+    // 🔒 v3.59.0：場合由 capview 決定（群組那一輪不收設定檔修改提案）；沒正常結束、被停止的那一輪也不收
+    if (e.stopped || (e.outcome && e.outcome !== 'ok') || !capview.allowAction(m, 'mdProposal', { trust: e.trust, line: e.line })) {
+      if (ctx.logExchange) ctx.logExchange(m, '', '🔒 這一輪' + (e.stopped || (e.outcome && e.outcome !== 'ok') ? '沒有正常結束' : '是群組訊息觸發的') + '，【修改設定檔】提案沒有送出');
+      return;
+    }
     const notes = ps.map((p) => {
       try { const r = propose(m, p); return '📝 修改提案 #' + r.id + '：' + r.file + '（＋' + r.add + ' －' + r.del + ' 行）已送給管理者，核准後才會生效。\n' + r.diff; }
       catch (err) { return '⚠️ 提案沒有送出：' + err.message; }
