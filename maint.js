@@ -1,5 +1,6 @@
 'use strict';
 const capview = require('./capview');
+const runresult = require('./runresult');
 // 🔧 維運：讓一位成員（例如「維修工程師」）照顧其他成員（例如 LINE 群組的 bot）。
 //
 // 安全設計（跟待辦管家一樣：AI 只寫動作行，系統檢查後才執行）：
@@ -129,7 +130,8 @@ function create(ctx) {
   // 維修工程師一輪做完：把回覆裡的提案存起來，結果補一則系統說明到它的對話框
   function onDone(e) {
     const m = e.agent; if (!m || !Array.isArray(m.maintains) || !m.maintains.length) return;
-    const text = (e.segments || []).filter((s) => s.type === 'text').map((s) => s.text).join('\n\n');
+    const res = e.result || runresult.of(e); // 📦 統一的執行結果
+    const text = res.text;
     const ps = parseProposals(text); if (!ps.length) return;
     // 🔒 v3.59.0：場合由 capview 決定（群組那一輪不收設定檔修改提案）；沒正常結束、被停止的那一輪也不收
     if (e.stopped || (e.outcome && e.outcome !== 'ok') || !capview.allowAction(m, 'mdProposal', { trust: e.trust, line: e.line })) {

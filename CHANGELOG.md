@@ -1,5 +1,11 @@
 # 更新紀錄
 
+## v3.60.0（2026-12-18）
+🔌 **架構重構第二步（QA 審查報告第 10、12 項），對外行為不變**
+- 🔌 引擎 Adapter：Claude Code、Codex、Google agy、本地 LLM 的「啟動參數」與「輸出解析」各自搬到 `engines/<引擎>.js`，由 `engines/index.js` 註冊與分派。新增引擎只要加一個 Adapter。**能不能動手、收哪些動作行仍只由 caps.js／capview.js 判斷**，Adapter 不帶任何核准規則（測試鎖住）
+- 📦 統一執行結果：`runresult.js` 把每一輪整理成 `{ status, text, errors, tools, stopped, usage }`，done 事件帶 `result`。任務（`onTurnDone`、`noteInterrupt`）、排程（`onDone`）、維運不再各自翻 `run.segments`。Telegram／LINE 的最終回覆判定照舊
+- 🧪 `tests/engines.test.js`；`tests/_files.js` 也會複製 `engines/`
+
 ## v3.59.0（2026-12-18）
 🧭 **架構重構第一步（QA 審查報告第 9 項＋權限治理），對外行為不變**
 - 🔒 一輪結束後「要不要轉交給 @ 到的同事、本地 LLM 要不要交還、要不要收【守則建議】【決策】」改由 `capview.turnRules` 統一判斷（以前散在 server.js），和動作行用同一套信任等級規則
