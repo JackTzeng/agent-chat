@@ -1521,7 +1521,7 @@ function startRun(agent, userText, opts = {}) {
     // 🔒 信任等級（opts.trust）：'group'＝群組裡的同事（已核准，但不是管理者本人）。這一輪的回覆可能被群組裡的話誘導，
     //    只做應用允許的事（例如待辦依成員權限寫表），不做管理者等級的動作：不自動轉交、不收【決策】、不收排程／Skill 提案。
     //    新的通訊管道只要在 dispatch 時標上 trust，就自動套用；不要再用管道名稱判斷
-    const rules = capview.turnRules(agent, opts, actionFacts(agent)); // 🔒 轉交、交還、守則／決策：唯一判斷在 capview.js
+    const rules = capview.turnRules(agent, opts); // 🔒 轉交、交還、守則／決策：唯一判斷在 capview.js
     const guard = (what, fn) => { try { fn(); } catch (e) { console.error(what + '失敗：', e); emit({ kind: 'tool', text: '⚠️ ' + what + '失敗：' + e.message }); } };
     if (rules.lessons && replyText && !run.stopped) guard('整理守則建議與決策', () => harness.collect(agent, replyText, null));
     // 🛡 Skill 審查員的判定（只認派給它的那一則、而且它還是唯讀成員；沒正常結束不算）
