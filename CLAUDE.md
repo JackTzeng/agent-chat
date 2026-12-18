@@ -24,7 +24,8 @@
 - `skills.js` 🧩 Skill：成員回覆【安裝 Skill】→ 下載 GitHub tar.gz（`SKILL_TARBALL_BASE` 可換，測試用）→ 檢查（檔案、腳本）→ 使用者核准 → 複製到 `.claude/skills`；移除＝搬到 `data/skills-trash`。🔴 v3.51.0 `autoExec(skill)` 掃 SKILL.md 開頭 hooks／allowed-tools／shell 與內文「!`指令`」→ `req.gate`（沒 `cleared` 就 `approve` 回 409）；放行＝`clearGate`（網頁 `/clear` 要 `verifyPassword`）或 `agentVerdict`（server.js `requestSkillReview`：`skillReviewer` 旗標＋`caps.of` 唯讀、`trust: 'group'`、`opts.skillReview`／`skillReviewId`，close handler 解析【Skill 審查】）；`prepareAll` 跳過紅燈的
 - `tools.js` 🧩 工具模組（v3.49）：成員自己的工具定義 `data/members/<id>/tools/<名稱>.md`（指令、參數範本 `{參數}`、工作資料夾、規則／選項、預設、逾時、同時執行、核准、結果資料夾、鎖定、完成後通知成員；`parseToolMd`／`checkDef`（白名單＋每個參數要有規則）／`buildArgv`（值整段符合規則、不經 shell））。回覆【工具】名稱｜參數=值（`parseReply`、`fromReply`，`allowAction(agent, 'tool')`：有工具才收、群組不收）→ `state.toolJobs`（wait→queued→running→done／failed／cancelled／rejected／interrupted）→ 核准（網頁「🧩 工具工作」`/api/tool-jobs/:id/approve`、Telegram `/tool`、管理者 LINE「核准工具 N」）時記指紋 `fingerprint`，開始前再比；hook `tool-job`；跑完 `appendAudit` type tool＋`dispatch(agent, '【工具完成（系統通知…）】', { via: 'tool' })`；關閉時 `stopAll` 標中斷、重開 running→interrupted；v3.49.1 `statusText(agentId)` 每輪附在訊息（server.js `buildPrompt`，不放去重的開頭說明）、`parseProgress`（JSON 行有數字 progress → `j.progress`，不進 tail）、LINE 只通知／核准 `isLineAgent`（`line.agentId` 或群組成員）的工具工作
 - `leakguard.js` 🔒 送出 LINE 前的密鑰檢查（v3.50.1）：`create({ secrets, files })` → `leaks(text)`；去空白符號、反轉、base64／hex 解碼後比對密鑰的任何連續 16 個英數字；密鑰＝server.js 提供的設定密鑰＋CLI 登入檔的 token（`credentialFiles()`，`LEAKGUARD_FILES` 可換，測試用）。line.js `send()` 偵測到就整則換成提示、`note()`＋hook `line-leak`（Telegram 通知）
-- `outbox.js` 📮 通知補送：LINE／Telegram 第一次直接送，暫時性失敗（連不上、5xx、Telegram 429）才 `outbox.add()` 存進 `state.outbox`，背景退避重送；頻道由各模組 `register('line'|'tg:main'|'tg:<成員id>', fn)`。待辦寫入用 `opId` 冪等（`todo.js` 的 `write()`＋`Code.gs` 的 CacheService）
+- `outbox.js` 📮 通知補送：LINE／Telegram 第一次直接送，暫時性失敗（連不上、5xx、Telegram 429）才 `outbox.add()` 存進 `state.outbox`，背景退避重送；頻道由各模組 `register('line'|'tg:main'|'tg:<成員id>', fn)`。待辦寫入用 `opId` 冪等（`todo.js` 的 `write()`＋`Code.gs` 的 CacheService）。v3.57.1：同一個頻道＋對象排成一條線（`inOrder`），前面有待送的就 `defer()` 排到後面（不去重、不等退避）；Telegram `makeSay` 的 say／sendMedia、LINE push 都走它（reply token 照常直接回）
+- `jsonstore.js` 💾 JSON 資料檔共用讀寫（v3.57.1）：`open(file, { defaults, validate, label })` 分不存在（新資料／.tmp）、壞掉（改名 `.corrupt-時間`、用 `.bak` 還原、沒有才空白）、讀不到（唯讀，`save` 拒絕）；成功讀取就複製 `.bak`；`save` 原子寫入、失敗丟錯。timers／tasks／harness 用它；`issueText()` 有內容時 server.js 整個專案暫停（`storeIssues`）。新的 JSON 資料檔請用它，**不要再寫 `try { JSON.parse } catch {}` 後用預設值覆蓋**。排程：`fire` 記 `t.active.token`＋`t.rev`，`invalidate()`（改、刪、停用、重新核准）作廢檢查中的那次；使用者操作用 `commit(undo)`（失敗還原、丟 `SAVE_FAILED`）
 - `clistatus.js` 🧰 CLI 狀態頁（登入、MCP、成員用得到哪些；只看不改，只跑不耗額度的查詢指令，不回傳指令參數／網址／金鑰）
 - `diag.js`／`updater.js`／`launcher.js`／`localsettings.js`／`proctree.js` 問題回報、一鍵更新、啟動器（結束碼 75＝重新啟動）、個人設定、子程式樹關閉
 - `public/index.html` 單檔前端（內嵌 script）、`public/office.js` 辦公室畫面
@@ -32,7 +33,7 @@
 
 ## 開發慣例
 - 不加任何 npm 相依套件；Node 18+。
-- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 36 檔全過。
+- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 37 檔全過。
 - 測試會把原始碼複製到暫存資料夾跑真的伺服器：清單由 `tests/_files.js` 自動列出 repo 根目錄所有 `.js`（`copyServer(dir, [其他檔案])`），新增模組**不用**再改測試檔；非 .js 的檔案（例如 `agents.example.json`、`templates/…`）才要在呼叫時列出。
 - 測試用「假 CLI」（`tests/*.test.js` 裡的 MOCK_*）加真的伺服器，環境變數：`CLAUDE_BIN`／`CODEX_BIN`／`AGY_BIN`、`AGENTCHAT_NO_UPDATE_CHECK=1`、`AGENT_ENV_ALLOWLIST`。
 - 發版：同步改 `server.js` 的 `VERSION`、`public/index.html` 的 `UI_VERSION`、`CHANGELOG.md`（最上面加一節）、必要時 `README.md`；commit 訊息用「v3.x.y：做了什麼」；推到 `main`。使用者在網頁按「⬆️ 更新／重新啟動」取得新版（updater 遇到已追蹤檔案被改動會拒絕更新，所以**開發請用另一個 clone，不要直接改正在跑的那個資料夾**）。
