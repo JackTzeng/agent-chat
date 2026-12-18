@@ -1789,7 +1789,7 @@ const timers = require('./timers').create({
 const storeIssues = require('./jsonstore').issueText();
 if (storeIssues) {
   const why = '💾 資料檔出了狀況：' + storeIssues + '（壞掉的檔案改名成 .corrupt-時間 保留在 data 資料夾）。請確認沒問題後按「▶ 重啟」';
-  if (state.pause.all) state.pause.all.reason += '\n' + why;
+  if (state.pause.all) { if (!state.pause.all.reason.includes(why)) state.pause.all.reason += '\n' + why; }
   else state.pause.all = { at: Date.now(), reason: why, mode: 'finish', via: 'system', phase: 'paused', restart: [], notes: 0 };
   console.error('⚠️ ' + why.replace(/^💾 /, '') + '。整個專案先暫停（自動派工、排程都不會跑）。');
   saveState();

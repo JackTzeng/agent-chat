@@ -39,7 +39,11 @@ function open(file, { defaults, validate, label } = {}) {
   const name = label || path.basename(file);
   const fresh = () => (validate ? validate(clone(defaults || {})) : clone(defaults || {}));
   let raw = null, readErr = null;
-  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { readErr = e; }
+  // Windows：防毒、OneDrive、備份軟體短暫鎖住檔案很常見 → 等一下再讀，不要一次失敗就整段唯讀
+  for (let i = 0; i < 4; i++) {
+    try { raw = fs.readFileSync(file, 'utf8'); readErr = null; break; }
+    catch (e) { readErr = e; if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code) || i === 3) break; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); }
+  }
   let data, status, corruptFile = null, error = '';
   if (readErr && readErr.code === 'ENOENT') {
     status = 'new'; data = fresh();
@@ -57,6 +61,12 @@ function open(file, { defaults, validate, label } = {}) {
       catch { data = fresh(); status = 'empty'; }
     }
   }
+  // 壞檔已經改名移走：馬上把還原的內容寫回主檔。不然還沒變動就重新啟動時，會被當成「第一次使用」而用空白資料，
+  // 下一次正常啟動再把空白的複製成 .bak，好的備份也沒了
+  let writeBackFailed = false;
+  if ((status === 'restored' || status === 'empty') && corruptFile && !fs.existsSync(file)) {
+    try { writeFileAtomic(file, JSON.stringify(data, null, 2)); } catch (e) { writeBackFailed = true; error += '；寫回失敗：' + e.message; }
+  }
   const box = { data, status, corruptFile, error, label: name, file };
   if (status === 'restored' || status === 'empty' || status === 'unreadable') {
     issues.push({ file, label: name, status, corruptFile, error });
@@ -65,7 +75,7 @@ function open(file, { defaults, validate, label } = {}) {
       : '內容損毀，而且沒有可用的備份，先用空白資料';
     console.error('⚠️ ' + name + why + (corruptFile ? '；壞掉的檔案保留在 ' + corruptFile : ''));
   }
-  box.readOnly = status === 'unreadable' || ((status === 'restored' || status === 'empty') && !corruptFile); // 壞檔沒辦法保留下來：也不寫，免得蓋掉
+  box.readOnly = status === 'unreadable' || writeBackFailed || ((status === 'restored' || status === 'empty') && !corruptFile); // 壞檔沒辦法保留下來：也不寫，免得蓋掉
   box.save = (obj) => {
     if (box.readOnly) throw new Error(name + '目前唯讀（啟動時讀不到原檔，避免蓋掉它）');
     writeFileAtomic(file, JSON.stringify(obj === undefined ? box.data : obj, null, 2));

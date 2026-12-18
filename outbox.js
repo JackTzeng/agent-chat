@@ -72,7 +72,8 @@ function create(ctx) {
     tail.then(() => { if (lanes.get(k) === tail) lanes.delete(k); });
     return p;
   }
-  function hasPending(channel, target) { return S().items.some((x) => x.channel === channel && x.target === String(target)); }
+  // 頻道還沒註冊（例如成員 bot 關了、LINE 沒設定）的待送項目不算：不然新訊息會被它擋上 12 小時
+  function hasPending(channel, target) { return senders.has(channel) && S().items.some((x) => x.channel === channel && x.target === String(target)); }
   // 不是送失敗、只是要排在前面那筆後面：不去重（同樣的內容再發一次也要送）、不用等退避時間
   function defer({ channel, target, payload, label = '' }) {
     if (!channel || target == null) return null;

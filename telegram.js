@@ -95,7 +95,7 @@ function makeSay(call, ctx, channel, label) {
   async function resend(chatId, payload) {
     if (payload && payload.file) {
       try { await uploadFile(chatId, String(payload.file)); return { ok: true }; }
-      catch (e) { return { ok: false, retry: e.code ? tgRetryable(e) : false, error: e.message }; } // 檔案不見了（沒有 code）就不重送
+      catch (e) { return { ok: false, retry: ['ENOENT', 'EISDIR', 'EACCES'].includes(e.code) ? false : tgRetryable(e), error: e.message }; } // 檔案不見了就不重送；連不上照常重送
     }
     try { await call('sendMessage', { chat_id: chatId, text: String(payload.text || ''), disable_web_page_preview: true }); return { ok: true }; }
     catch (e) { return { ok: false, retry: tgRetryable(e), error: e.message }; }

@@ -268,45 +268,51 @@ exports.create = function create(ctx) {
   }
   // 🔒 排程被修改、刪除、開關、重新核准：版本 +1，正在跑的前置檢查作廢（回來時不會派工）。
   // 成員已經在做（不是在檢查）就不動 t.active——它同時是「上一次還沒做完」的防護，清掉會重複觸發
+  // 回傳「存檔成功後要寫的紀錄」：存檔失敗會還原，不能先記成已取消
   function invalidate(t, why) {
     t.rev = (Number(t.rev) || 1) + 1;
     if (t.active && t.active.checking) {
-      logRun({ timerId: t.id, name: t.name, agentId: t.active.agentId, status: 'cancelled', summary: '前置檢查進行中' + why + '，這次不叫醒成員' });
+      const e = { timerId: t.id, name: t.name, agentId: t.active.agentId, status: 'cancelled', summary: '前置檢查進行中' + why + '，這次不叫醒成員' };
       delete t.active;
+      return () => logRun(e);
     }
+    return () => {};
+  }
+  // 改動 t：中途出錯（例如算指紋失敗）或存檔失敗都還原；成功才寫紀錄
+  function change(t, why, fn, undo) {
+    const before = snap(t);
+    let log = () => {};
+    try { log = invalidate(t, why); fn(); }
+    catch (e) { restore(t, before); throw e; }
+    commit(() => { restore(t, before); if (undo) undo(); });
+    log();
   }
   function update(id, input) {
     const t = byId(id);
     if (!t) throw new Error('找不到這個排程');
-    const before = snap(t);
     const merged = { ...t, ...input, schedule: input.schedule || t.schedule, days: input.days || t.days, hours: 'hours' in input ? input.hours : t.hours };
     const next = clean(merged, t);
-    invalidate(t, '排程被修改了');
-    Object.assign(t, next);
-    repin(t); // 你在網頁存檔＝看過並核准這個指令
-    if (input.schedule) t.done = false;
-    t.nextRun = t.enabled ? computeNext(t, Date.now() - 1) : null;
-    commit(() => restore(t, before));
+    change(t, '排程被修改了', () => {
+      Object.assign(t, next);
+      repin(t); // 你在網頁存檔＝看過並核准這個指令
+      if (input.schedule) t.done = false;
+      t.nextRun = t.enabled ? computeNext(t, Date.now() - 1) : null;
+    });
     return t;
   }
   function remove(id) {
     const i = S.timers.findIndex((t) => t.id === Number(id));
     if (i < 0) throw new Error('找不到這個排程');
-    const t = S.timers[i], before = snap(t);
-    invalidate(t, '排程被刪除了');
-    S.timers.splice(i, 1);
-    commit(() => { restore(t, before); S.timers.splice(i, 0, t); });
+    const t = S.timers[i];
+    change(t, '排程被刪除了', () => S.timers.splice(i, 1), () => S.timers.splice(i, 0, t));
   }
   function setEnabled(id, on) {
     const t = byId(id);
     if (!t) throw new Error('找不到這個排程');
     if (on && t.schedule.kind === 'once' && t.done) throw new Error('這個只做一次的排程已經做過了');
-    const before = snap(t);
-    if (!on) invalidate(t, '排程被停用了');
-    t.enabled = !!on;
-    delete t.paused;
-    t.nextRun = on ? computeNext(t, Date.now() - 1) : null;
-    commit(() => restore(t, before));
+    const apply = () => { t.enabled = !!on; delete t.paused; t.nextRun = on ? computeNext(t, Date.now() - 1) : null; };
+    if (on) { const before = snap(t); apply(); commit(() => restore(t, before)); }
+    else change(t, '排程被停用了', apply);
     return t;
   }
 
@@ -545,9 +551,7 @@ exports.create = function create(ctx) {
     const t = byId(id);
     if (!t) throw new Error('找不到這個排程');
     if (!t.precheck) throw new Error('這個排程沒有前置檢查');
-    const before = snap(t);
-    invalidate(t, '前置檢查重新核准了');
-    repin(t); commit(() => restore(t, before)); return t;
+    change(t, '前置檢查重新核准了', () => repin(t)); return t;
   }
   function acceptProposal(id, edits = {}) {
     const i = S.proposals.findIndex((p) => p.id === Number(id));

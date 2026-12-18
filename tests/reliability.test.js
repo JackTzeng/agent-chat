@@ -230,3 +230,35 @@ test('同一個對象同時送兩則：第一則失敗排進去，第二則不�
   advance(31e3); await ob.tick();
   assert.deepEqual(got, ['A', 'B']);
 });
+
+test('還原後還沒變動就重新啟動：資料和備份都還在（不會被當成第一次使用）', () => {
+  jsonstore._reset();
+  const dir = tmp(), file = path.join(dir, 't.json');
+  fs.writeFileSync(file, JSON.stringify({ items: [{ id: 3 }] }));
+  jsonstore.open(file, { defaults: { items: [] } }); // 正常讀到 → 留 .bak
+  fs.writeFileSync(file, '{"items":[');            // 壞掉
+  assert.equal(jsonstore.open(file, { defaults: { items: [] } }).status, 'restored');
+  const again = jsonstore.open(file, { defaults: { items: [] } }); // 沒存檔就重新啟動
+  assert.equal(again.status, 'ok');
+  assert.deepEqual(again.data.items, [{ id: 3 }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file + '.bak', 'utf8')).items, [{ id: 3 }]);
+});
+
+test('頻道還沒註冊的待送項目不擋新訊息', async () => {
+  const { ob } = outboxEnv();
+  ob.add({ channel: 'tg:bot', target: '1', payload: { text: 'old' }, error: 'down' });
+  assert.equal(ob.hasPending('tg:bot', '1'), false, 'bot 沒在跑：不算待送');
+  ob.register('tg:bot', async () => ({ ok: false, retry: true }));
+  assert.equal(ob.hasPending('tg:bot', '1'), true);
+  ob.stop();
+});
+
+test('修改排程時算指紋出錯：排程原封不動', () => {
+  let boom = false;
+  const { tm } = timerEnv(tmp(), { pinPrecheck: () => { if (boom) throw new Error('讀不到腳本'); return { hash: 'h', files: [] }; } });
+  const t = tm.create(every);
+  boom = true;
+  assert.throws(() => tm.update(t.id, { prompt: 'NEW' }), /讀不到腳本/);
+  assert.equal(tm.byId(t.id).prompt, 'OLD');
+  assert.equal(tm.byId(t.id).rev, 1);
+});
