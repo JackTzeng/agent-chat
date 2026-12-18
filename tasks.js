@@ -4,6 +4,7 @@ const caps = require('./caps');
 const fs = require('fs');
 const path = require('path');
 const jsonstore = require('./jsonstore');
+const runresult = require('./runresult');
 const { cleanChecks } = require('./harness');
 
 const DEFAULT_STAGES = [
@@ -407,8 +408,9 @@ exports.create = function create(ctx) {
     const task = get(opts.taskId);
     if (!task || !ACTIVE.includes(task.status)) return;
     const changes = before ? diffSnapshots(before, snapshot(rootsFor(agent))) : [];
-    const text = run.segments.filter((s) => s.type === 'text').map((s) => s.text).join('\n\n');
-    const errors = run.segments.filter((s) => s.type === 'error');
+    const res = runresult.of(run); // 📦 統一的執行結果
+    const text = res.text;
+    const errors = res.errors;
     const stage = (id) => stageIn(task, id);
     const st = stage(opts.stageId);
     task.turns = (task.turns || 0) + 1;
@@ -426,7 +428,7 @@ exports.create = function create(ctx) {
         outcome, intent, to: intent === 'handoff' ? ho0.to : undefined,
         ms: run.startedAt ? Date.now() - run.startedAt : null, tokens: (stt.inTok || 0) + (stt.outTok || 0) || null, costUsd: stt.costUsd || null,
         exitCode: run.exitCode != null ? run.exitCode : null, summary: short(text, 600),
-        error: failed ? short((errors[0] || {}).text || ('CLI 結束碼 ' + run.exitCode), 300) : undefined,
+        error: failed ? short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) : undefined,
         changes: changes.slice(0, 40), moreChanges: changes.length > 40 ? changes.length - 40 : undefined });
     }
 
@@ -434,9 +436,9 @@ exports.create = function create(ctx) {
     // 這一輪沒有正常結束（CLI 結束碼不是 0、有錯誤）：就算有部分文字也不能推進任務；部分文字保留在紀錄裡供查閱
     if (run.outcome === 'error' || (!text && errors.length)) {
       task.status = 'error'; task.waitingFor = agent.id;
-      const msg0 = short((errors[0] || {}).text || ('CLI 結束碼 ' + run.exitCode), 300);
+      const msg0 = short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300);
       block(task, 'error', agent.name + '：' + msg0);
-      const msg = agent.name + ' 執行出錯：' + short((errors[0] || {}).text || ('CLI 結束碼 ' + run.exitCode), 300) + (text ? '（已有部分回覆，保留在對話紀錄裡，但這一輪沒有正常結束）' : '');
+      const msg = agent.name + ' 執行出錯：' + short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) + (text ? '（已有部分回覆，保留在對話紀錄裡，但這一輪沒有正常結束）' : '');
       log(task, { type: 'error', agent: agent.id, text: msg });
       return changed(task, 'error', msg + '\n回覆內容會交給 ' + agent.name + ' 重試，或停止任務。');
     }
@@ -611,7 +613,7 @@ exports.create = function create(ctx) {
     const changes = before ? diffSnapshots(before, snapshot(rootsFor(agent))) : [];
     task.stageChanges = mergeChanges(task.stageChanges, changes);
     log(task, { type: 'interject', to: agent.id, text: short(text, 300) });
-    const ptext = run ? run.segments.filter((s) => s.type === 'text').map((s) => s.text).join('\n\n') : '';
+    const ptext = run ? runresult.of(run).text : '';
     addRun(task, { type: 'turn', agent: agent.id, stage: opts.stageId || null, via: opts.via || '', outcome: kind === 'paused' ? 'paused' : 'interrupted',
       ms: run && run.startedAt ? Date.now() - run.startedAt : null, summary: short(ptext, 600), note: short(text, 300), changes: changes.slice(0, 40) });
     changed(task);

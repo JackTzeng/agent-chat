@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const jsonstore = require('./jsonstore');
+const runresult = require('./runresult');
 
 const MIN_EVERY = 15;          // 最短每 15 分鐘一次（每次都會用到 CLI 額度）
 const MAX_TIMERS = 50;
@@ -455,15 +456,18 @@ exports.create = function create(ctx) {
   }
 
   // 成員做完：記下結果，決定要不要通知
-  function onDone({ timerId, timerRun, agent, segments, stopped }) {
+  function onDone(e) {
+    const { timerId, timerRun, agent } = e;
+    const res = e.result || runresult.of(e); // 📦 統一的執行結果
+    const stopped = !!e.stopped || res.stopped;   // 暫停（now）時 done 事件帶 stopped，run 本身沒標
     const t = byId(timerId);
     if (!t) return;
     // v3.57.1：舊的一輪（已經有新的一輪在跑）做完，不覆蓋新一輪的狀態
     const [runToken, runRev] = String(timerRun || '').split(':');
     if (runToken && t.active && t.active.token && t.active.token !== runToken) { console.log('⏰ 排程「' + t.name + '」：舊的一輪做完了，結果不套用'); return; }
     const sameRev = !runRev || Number(runRev) === (Number(t.rev) || 1);
-    const text = (segments || []).filter((s) => s.type === 'text').map((s) => s.text).join('\n').trim();
-    const err = (segments || []).filter((s) => s.type === 'error').map((s) => s.text).join(' / ');
+    const text = res.text.trim();
+    const err = res.errors.join(' / ');
     const quiet = /【無異常】/.test(text);
     const pause = t.allowPause && (text.match(/【排程暫停】\s*[:：]?\s*(.*)/) || null);
     const tag = (text.match(/【通知】\s*[:：]?\s*(.+)/) || [])[1];

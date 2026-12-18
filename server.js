@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.59.0';
+const VERSION = '3.60.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -24,6 +24,8 @@ const capview = require('./capview');
 const mods = require('./modules'); // 🧩 成員模組（agent.modules）
 const toolsLib = require('./tools');
 const harnessLib = require('./harness');
+const runresult = require('./runresult'); // 📦 每一輪的統一執行結果
+const enginesLib = require('./engines'); // 🔌 引擎 Adapter
 const jsonstore = require('./jsonstore'); // 💾 JSON 資料檔共用讀寫
 const { createSecurity, inside, isProtectedEnvKey } = require('./security');
 
@@ -131,6 +133,8 @@ function getBin(engine) {
   if (!BIN[engine]) BIN[engine] = resolveBin(engine, engine.toUpperCase() + '_BIN');
   return BIN[engine];
 }
+// 🔌 引擎 Adapter（engines/）：只負責「怎麼啟動、怎麼讀輸出」；權限判斷在 security／caps／capview
+const engines = enginesLib.create({ getBin, rtkWanted, rtkBin, rtkSettingsFile, updateClaudeUsage: (info) => updateClaudeUsage(info) });
 
 // Windows 的錯誤訊息常是 Big5（cp950），不是 UTF-8，要正確解碼才不會變亂碼
 function decodeOutput(buf) {
@@ -1026,137 +1030,13 @@ const sessionKey = (agent, opts) => (opts.taskId ? 't' + opts.taskId + ':' + age
 function buildCommand(agent, sid, prompt) {
   security.checkAgent(agent);
   if (sid && !/^[a-zA-Z0-9_-]{1,128}$/.test(sid)) throw new Error('不合法的 CLI Session ID');
-  if (agent.engine === 'claude') {
-    const args = ['-p', '--output-format', 'stream-json', '--verbose'];
-    if (agent.permissionMode) args.push('--permission-mode', agent.permissionMode);
-    if (agent.model) args.push('--model', agent.model);
-    if (agent.effort) args.push('--effort', agent.effort);
-    for (const d of agent.extraDirs || []) if (d.mode !== 'ro') args.push('--add-dir', d.path);
-    // 工具限制（獨立成員的最小權限）：--tools 只留這些內建工具；allowed/disallowed 是 Claude Code 的權限規則
-    if (agent.tools) args.push('--tools', agent.tools);
-    if ((agent.allowedTools || []).length) args.push('--allowedTools', ...agent.allowedTools);
-    if ((agent.disallowedTools || []).length) args.push('--disallowedTools', ...agent.disallowedTools);
-    if (rtkWanted(agent)) { const rb = rtkBin(); if (rb) args.push('--settings', rtkSettingsFile(rb)); }
-    if (sid) args.push('--resume', sid);
-    return { cmd: getBin('claude'), args };
-  }
-  if (agent.engine === 'codex') {
-    const opts = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="' + (agent.sandbox || 'workspace-write') + '"'];
-    if (agent.model) opts.push('-m', agent.model);
-    if (agent.effort) opts.push('-c', 'model_reasoning_effort="' + agent.effort + '"');
-    // 可讀寫的額外資料夾加進沙箱的可寫入清單（唯讀的不加：沙箱本來就允許讀取）
-    const rw = (agent.extraDirs || []).filter((d) => d.mode !== 'ro').map((d) => "'" + d.path + "'");
-    if (rw.length) opts.push('-c', 'sandbox_workspace_write.writable_roots=[' + rw.join(',') + ']');
-    // 提示詞一律用 stdin 傳（"-"），避免 Windows 命令列的引號/換行問題
-    const args = sid ? ['exec', 'resume', ...opts, sid, '-'] : ['exec', ...opts, '-'];
-    return { cmd: getBin('codex'), args };
-  }
-  if (agent.engine === 'agy') {
-    // 預設用 stdin 傳提示（一行 JSON 的 user 事件），避免 Windows 命令列的引號／換行問題；
-    // AGY_PROMPT_MODE=arg 時改用 -p（直接執行 agy.exe 才安全）
-    const argMode = process.env.AGY_PROMPT_MODE === 'arg';
-    const args = argMode ? ['--output-format', 'stream-json'] : ['--input-format', 'stream-json', '--output-format', 'stream-json'];
-    if (agent.model) args.push('--model', agent.model);
-    if (agent.effort) args.push('--effort', agent.effort);
-    // 唯讀（預設）：計畫模式＋終端機沙箱；可寫：agy 的預設模式（可以寫檔，也會真的執行指令；是否限制在工作資料夾內尚待實測）。永遠不使用 --dangerously-skip-permissions。
-    args.push(...(agy.access(agent) === 'read' ? agy.readOnlyArgs() : agy.writeArgs()));
-    for (const d of agent.extraDirs || []) args.push('--add-dir', d.path);
-    if (sid) args.push('--conversation', sid);
-    if (argMode) args.push('-p', prompt || '');
-    return { cmd: getBin('agy'), args, stdinPrompt: !argMode };
-  }
-  throw new Error('未知的 engine：' + agent.engine);
+  // 🔌 v3.60.0：各引擎的啟動參數在 engines/<引擎>.js（Adapter）；權限照樣只由 security／caps 判斷
+  return engines.command(agent, sid, prompt);
 }
 
 function short(s, n = 120) {
   s = String(s ?? '').replace(/\s+/g, ' ').trim();
   return s.length > n ? s.slice(0, n) + '…' : s;
-}
-
-// Claude Code 工具呼叫 → 一行人看得懂的描述
-function describeClaudeTool(b) {
-  const i = b.input || {};
-  switch (b.name) {
-    case 'Bash': return '⚙️ 執行：' + short(i.command);
-    case 'Read': return '📖 讀取：' + short(i.file_path);
-    case 'Write': return '📝 建立：' + short(i.file_path);
-    case 'Edit': case 'MultiEdit': return '📝 修改：' + short(i.file_path);
-    case 'Glob': case 'Grep': return '🔎 搜尋：' + short(i.pattern);
-    case 'WebSearch': return '🌐 搜尋網路：' + short(i.query);
-    case 'WebFetch': return '🌐 讀取網頁：' + short(i.url);
-    case 'TodoWrite': return '🗒️ 更新待辦清單';
-    case 'Task': case 'Agent': return '🤖 派出子代理：' + short(i.description);
-    default: return '🔧 ' + b.name;
-  }
-}
-
-// Claude result 事件沒正常結束時的說明：subtype／terminal_reason／errors。
-// ev.result 通常就是最後一段回覆（前面已經以 text 送過）→ 和最後一段文字一樣就不再附；不一樣（例如登入、API 錯誤）才附
-function claudeErrorText(ev, lastText) {
-  const why = [ev.subtype && ev.subtype !== 'success' ? ev.subtype : '', ev.terminal_reason || '']
-    .filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join('／');
-  const errs = (Array.isArray(ev.errors) ? ev.errors : []).map((e) => short(typeof e === 'string' ? e : JSON.stringify(e), 200)).filter(Boolean);
-  const res = String(ev.result || '').trim();
-  if (res && res !== String(lastText || '').trim()) errs.push(short(res, 300));
-  return '這一輪沒有正常結束' + (why ? '（' + why + '）' : '') + (errs.length ? '：' + errs.join('；') : '');
-}
-
-// 把各家 CLI 的 JSON 事件轉成統一格式：{kind:'text'|'tool'|'error'|'session'|'done', ...}
-function parseClaude(ev, emit, seen = {}) {
-  if (ev.type === 'rate_limit_event' && ev.rate_limit_info) { updateClaudeUsage(ev.rate_limit_info); return; }
-  if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) emit({ kind: 'session', id: ev.session_id });
-  else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
-    const u = ev.message.usage;
-    if (u && u.input_tokens != null) emit({ kind: 'ctx', tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) });
-    for (const b of ev.message.content) {
-      if (b.type === 'text' && b.text.trim()) { seen.lastText = b.text; emit({ kind: 'text', text: b.text }); }
-      else if (b.type === 'tool_use') emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } });
-    }
-  } else if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
-    for (const b of ev.message.content) {
-      // 專案的 Stop hook 擋下這一輪 → Claude 會接著重寫；之前的文字是草稿（網頁照樣顯示，Telegram 只推之後的段落）
-      if (b.type === 'text' && /^Stop hook feedback/.test(b.text || '')) { emit({ kind: 'tool', text: '↩️ 回合檢查擋下，重寫：' + short(String(b.text).replace(/^Stop hook feedback:?\s*/, ''), 160), redo: true }); continue; }
-      if (b.type !== 'tool_result') continue;
-      const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x.text || '').join('\n') : '';
-      emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, text });
-    }
-  } else if (ev.type === 'result') {
-    if (ev.session_id) emit({ kind: 'session', id: ev.session_id });
-    // 沒正常結束：報原因；ev.result 和最後一段回覆一樣就不再附（否則 Telegram 會變成「⚠️＋整段重複」）
-    if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) emit({ kind: 'error', text: claudeErrorText(ev, seen.lastText) });
-    // total_cost_usd 是「換算成 API 價格」的估計值；用訂閱帳號登入時不會真的收費
-    const cost = typeof ev.total_cost_usd === 'number' ? '≈API價 US$' + ev.total_cost_usd.toFixed(2) : '';
-    const u = ev.usage || {};
-    const mu = ev.modelUsage && Object.values(ev.modelUsage).find((x) => x && x.contextWindow);
-    if (mu) emit({ kind: 'ctx', window: mu.contextWindow });
-    emit({ kind: 'done', meta: [cost, ev.duration_ms ? (ev.duration_ms / 1000).toFixed(1) + 's' : ''].filter(Boolean).join(' · '),
-      stats: { costUsd: typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : 0, inTok: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), outTok: u.output_tokens || 0, steps: ev.num_turns || 0 } });
-  }
-}
-
-function parseCodex(ev, emit) {
-  const it = ev.item || {};
-  if (ev.type === 'thread.started' && ev.thread_id) emit({ kind: 'session', id: ev.thread_id });
-  else if (ev.type === 'item.started' && it.type === 'command_execution') emit({ kind: 'tool', text: '⚙️ 執行：' + short(it.command) });
-  else if (ev.type === 'item.completed') {
-    if (it.type === 'agent_message' && it.text) emit({ kind: 'text', text: it.text });
-    else if (it.type === 'file_change') emit({ kind: 'tool', text: '📝 修改：' + short((it.changes || []).map((c) => c.path).join(', ')) });
-    else if (it.type === 'mcp_tool_call') emit({ kind: 'tool', text: '🔌 ' + it.server + '.' + it.tool });
-    else if (it.type === 'web_search') emit({ kind: 'tool', text: '🌐 搜尋網路：' + short(it.query) });
-    else if (it.type === 'command_execution') {
-      emit({ kind: 'toolres', call: { name: 'command', input: { command: it.command } }, exitCode: it.exit_code, isError: !!it.exit_code, text: it.aggregated_output || '' });
-      if (it.exit_code) emit({ kind: 'tool', text: '⚠️ 指令結束碼 ' + it.exit_code });
-    }
-    else if (it.type === 'error') emit({ kind: 'error', text: it.message });
-  } else if (ev.type === 'turn.completed') {
-    const u = ev.usage || {};
-    emit({ kind: 'done', meta: u.input_tokens != null ? '輸入 ' + u.input_tokens + ' / 輸出 ' + u.output_tokens + ' tokens' : '',
-      stats: { inTok: u.input_tokens || 0, outTok: u.output_tokens || 0 } });
-  } else if (ev.type === 'turn.failed') emit({ kind: 'error', text: (ev.error && ev.error.message) || '執行失敗' });
-  else if (ev.type === 'error') {
-    const msg = ev.message || '錯誤';
-    emit({ kind: /^Reconnecting/i.test(msg) ? 'tool' : 'error', text: /^Reconnecting/i.test(msg) ? '🔄 ' + short(msg) : msg });
-  }
 }
 
 // 稽核紀錄（獨立成員）：每一輪的輸入、呼叫的指令與結果、回覆、錯誤，寫在 data/audit/<成員>.jsonl
@@ -1359,7 +1239,7 @@ function startRun(agent, userText, opts = {}) {
     if (quotaStop) agyQuotaNotifySender(agent, opts, userText);
     broadcast({ agentId: agent.id, kind: 'segment', segment: run.segments[0] });
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, result: runresult.of(run), meta: '', relayTo: [] });
     if (opts.taskId) tasks.onTurnDone(agent, run, opts, null);
     setImmediate(pump);
     return;
@@ -1373,7 +1253,7 @@ function startRun(agent, userText, opts = {}) {
     run.outcome = 'error';
     broadcast({ agentId: agent.id, kind: 'segment', segment: run.segments[0] });
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, result: runresult.of(run), meta: '', relayTo: [] });
     if (opts.taskId) tasks.onTurnDone(agent, run, opts, null);
     setImmediate(pump);
     return;
@@ -1435,7 +1315,7 @@ function startRun(agent, userText, opts = {}) {
     run.segments.push(seg);
     broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
   };
-  const parse = agent.engine === 'claude' ? ((seen) => (ev, emit) => parseClaude(ev, emit, seen))({}) : agent.engine === 'agy' ? agy.makeParser(short) : isLocal ? localllm.makeParser() : parseCodex;
+  const parse = engines.parser(agent); // 🔌 各引擎的輸出 → 統一事件（engines/<引擎>.js）
 
   let buf = '';
   proc.stdout.setEncoding('utf8');
@@ -1463,7 +1343,7 @@ function startRun(agent, userText, opts = {}) {
       // 專案暫停（立刻停）：這一輪先停下，記下來，重啟時接著做
       emit({ kind: 'tool', text: '⏸ 專案暫停，這一輪先停下（重啟後會接著做）' });
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: true, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: true, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, result: runresult.of(run), meta: run.meta, relayTo: [], taskId: opts.taskId });
       if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停', run, 'paused');
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
@@ -1479,7 +1359,7 @@ function startRun(agent, userText, opts = {}) {
       const urgent = run.interrupt.urgent;
       emit({ kind: 'tool', text: urgent ? '⚡ 收到 ' + ((agentById(urgent.opts.from) || {}).name || '同事') + ' 的緊急派工，這一輪先暫停' : '⚡ 使用者插話，這一輪先暫停' });
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: null, stopped: false, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: null, stopped: false, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, result: runresult.of(run), meta: run.meta, relayTo: [], taskId: opts.taskId });
       if (opts.taskId) tasks.noteInterrupt(agent, opts, before, urgent ? urgent.text : run.interrupt.text, run, 'interrupted');
       if (agent.engine === 'codex') setTimeout(readCodexUsage, 500);
       if (urgent) {
@@ -1511,7 +1391,7 @@ function startRun(agent, userText, opts = {}) {
       const note = run.segments.filter((s) => s.type === 'text').map((s) => s.text).join('\n\n').trim();
       if (!run.stopped) finishShift(agent, key, run, note);
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId, shift: true, pauseNote: !!opts.pauseNote });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, result: runresult.of(run), meta: run.meta, relayTo: [], taskId: opts.taskId, shift: true, pauseNote: !!opts.pauseNote });
       pump();
       return;
     }
@@ -1564,7 +1444,7 @@ function startRun(agent, userText, opts = {}) {
     if (giveBack && hops >= maxHops()) emit({ kind: 'tool', text: '⛔ 已達自動轉交上限（' + maxHops() + ' 次），回覆沒有交還給 ' + giveBack.name });
     else if (giveBack) targets.push(giveBack);
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, trust: opts.trust, via: opts.via, segments: run.segments, result: runresult.of(run), meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
 
     if (opts.taskId && !run.silentStop) tasks.onTurnDone(agent, run, opts, before);
     if (hops < maxHops()) for (const t of targets) dispatch(t, replyText, { from: agent.id, hops: hops + 1 });

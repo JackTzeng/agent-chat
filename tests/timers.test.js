@@ -90,6 +90,12 @@ test('scheduler: fire once per slot, catch up once, skip overlap, quiet on 無�
   s.onDone({ timerId: t.id, agent, segments: [{ type: 'error', text: 'CLI 結束碼 1' }] });
   assert.equal(notes.length, 2);
   assert.equal(notes[1].status, 'failed');
+  // v3.60.0：專案暫停（now）中斷 → done 帶 stopped，但 result（runresult）沒標 → 仍算停止、不通知
+  s.runNow(t.id);
+  s.onDone({ timerId: t.id, agent, stopped: true, segments: [{ type: 'text', text: '做到一半' }],
+    result: { status: 'ok', text: '做到一半', errors: [], tools: [], stopped: false } });
+  assert.equal(s.byId(t.id).last.status, 'stopped');
+  assert.equal(notes.length, 2, '暫停中斷不通知');
 
   // 錯過很多次（程式關了一整天）→ 只補做一次，並說明是補做
   const before = sent.length;
