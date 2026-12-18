@@ -166,3 +166,14 @@ function renderSegment(seg, agentId) {
   d.textContent = seg.text;
   return d;
 }
+
+// v3.61.0：放在第一個檔案，後面任何一個檔案載入出錯也會回報
+// 網頁端的錯誤也記下來（附在問題回報裡）；每次開啟頁面最多送 30 筆
+let clientErrSent = 0;
+function reportClientError(kind, message, where) {
+  if (clientErrSent++ >= 30 || !message) return;
+  fetch(withToken('/api/diag/client-error'), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, message: String(message).slice(0, 800), where: String(where || '').slice(0, 300) }) }).catch(() => {});
+}
+window.addEventListener('error', (e) => reportClientError('js', e.message, (e.filename || '') + ':' + (e.lineno || '') + ':' + (e.colno || '')));
+window.addEventListener('unhandledrejection', (e) => reportClientError('promise', e.reason && (e.reason.stack || e.reason.message || e.reason), ''));
