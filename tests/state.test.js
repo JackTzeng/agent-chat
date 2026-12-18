@@ -103,7 +103,7 @@ test('agents.json 壞掉：不啟動、原檔不動、不從備份還原', async
   let stderr = ''; proc.stderr.on('data', (s) => { stderr += s; });
   const code = await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(15000).then(() => 'timeout')]);
   if (code === 'timeout') proc.kill();
-  assert.equal(code, 1, '不啟動');
+  assert.equal(code, 78, '不啟動（78：啟動器不會退回舊版）');
   assert.match(stderr, /agents\.json/);
   assert.match(stderr, /不會自動用備份還原/);
   assert.equal(fs.readFileSync(path.join(dir, 'agents.json'), 'utf8'), broken, '原檔不動');

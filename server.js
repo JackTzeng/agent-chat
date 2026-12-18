@@ -183,8 +183,8 @@ const CONFIG = (() => {
   if (box.status === 'ok' || box.status === 'tmp') return box.data;
   console.error('❌ 成員設定檔 ' + AGENTS_FILE + (box.status === 'corrupt' ? ' 內容損毀（' + box.error + '）' : ' 讀不到（' + box.error + '）') + '，伺服器不啟動。\n' +
     '   為了安全，不會自動用備份還原（備份可能帶回已經撤銷的權限）。原檔保持原樣；上次能讀的版本在 agents.json.bak，' +
-    '請比對確認後手動複製回 agents.json 再重新啟動。');
-  process.exit(1);
+    '請比對確認後手動複製回 agents.json 再重新啟動（備份是上次啟動時的版本：之後撤銷的權限、換掉的 token 要重新檢查一次）。');
+  process.exit(78); // 78：啟動器不會把它當成「更新後的新版本壞了」而退回舊版
 })();
 const maxHops = () => Number(CONFIG.maxRelayHops) || 12; // agent 之間自動轉交的上限
 // 舊設定不符合安全規則時，不讓整個伺服器無法啟動：這位成員標示為停用並說明原因，其他成員照常運作
@@ -345,9 +345,9 @@ const { writeFileAtomic } = jsonstore;
 {
   const box = jsonstore.open(STATE_FILE, { defaults: { sessions: {} }, label: '狀態檔 state.json' });
   if (box.readOnly) {
-    // 讀不到（不是不存在、也不是壞掉）：狀態檔每幾秒就要寫，不能唯讀硬跑，也不能當成全新狀態蓋掉 → 不啟動
-    console.error('❌ 讀不到狀態檔 ' + STATE_FILE + '（' + box.error + '）。為了不蓋掉它，伺服器不啟動。請確認檔案沒有被其他程式鎖住、權限正常後再開。');
-    process.exit(1);
+    // 讀不到，或壞檔沒辦法保留下來：狀態檔每幾秒就要寫，不能唯讀硬跑，也不能當成全新狀態蓋掉 → 不啟動（結束碼 78：啟動器不會退回舊版）
+    console.error('❌ 狀態檔 ' + STATE_FILE + (box.status === 'unreadable' ? ' 讀不到' : ' 損毀，而且沒辦法把壞檔保留下來或寫回還原的內容') + '（' + box.error + '）。為了不蓋掉它，伺服器不啟動。請確認檔案沒有被其他程式鎖住、權限正常後再開。');
+    process.exit(78);
   }
   state = box.data;
   if (box.status === 'restored') stateRecovered = { from: 'state.json.bak', corruptFile: box.corruptFile };
@@ -1788,7 +1788,8 @@ const timers = require('./timers').create({
 // 💾 v3.57.1：排程、任務、守則、記憶檔啟動時讀不懂（已用備份還原／沒有備份／讀不到）→ 跟狀態檔一樣，整個專案先暫停並提示
 const storeIssues = jsonstore.issueText([STATE_FILE]); // 狀態檔自己的狀況由 stateRecovered 處理
 if (storeIssues) {
-  const why = '💾 資料檔出了狀況：' + storeIssues + '（壞掉的檔案改名成 .corrupt-時間 保留在 data 資料夾）。請確認沒問題後按「▶ 重啟」';
+  const moved = jsonstore.issues().some((i) => i.corruptFile);
+  const why = '💾 資料檔出了狀況：' + storeIssues + (moved ? '（壞掉的檔案改名成 .corrupt-時間 保留在 data 資料夾）' : '') + '。請確認沒問題後按「▶ 重啟」';
   if (state.pause.all) { if (!state.pause.all.reason.includes(why)) state.pause.all.reason += '\n' + why; }
   else state.pause.all = { at: Date.now(), reason: why, mode: 'finish', via: 'system', phase: 'paused', restart: [], notes: 0 };
   console.error('⚠️ ' + why.replace(/^💾 /, '') + '。整個專案先暫停（自動派工、排程都不會跑）。');

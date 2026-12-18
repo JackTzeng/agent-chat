@@ -7,6 +7,7 @@
   - `agents.json`（成員權限、LINE 使用者權限）：讀不懂就不啟動，說明是哪個檔、原檔不動；上次能讀的版本在 `agents.json.bak`，請比對後手動複製回去。存檔改成和其他檔案一樣的原子寫入（Windows 防毒鎖檔時退回直接寫）
   - `data/allowed-roots.json`（網頁加的資料夾白名單）：讀不懂時照常啟動，但這次不用它（少給、不多給），整個專案暫停並提示；網頁新增／移除白名單會回 409 說明原因，不會蓋掉原檔。新增／移除改成存檔成功才生效
 - `.gitignore` 加上 `agents.json.*`（備份檔裡有密鑰）
+- 因為資料檔讀不到／損毀而拒絕啟動時，結束碼是 78：啟動器不會把它當成「更新後新版本壞了」而退回舊版（舊版可能把讀不到的狀態檔當成全新的蓋掉）
 - 🧪 測試：`tests/_files.js` 的 `binPath(bin, 名稱)` 在 Windows 自動產生假 CLI 的 `.cmd` 包裝，20 個測試檔改用它（QA 報告中 Windows 跑不起來的 timers、docs 測試）；`state.test.js` 加上 agents.json／allowed-roots.json／timers.json 壞掉的情境
 
 ## v3.57.1（2026-12-18）
