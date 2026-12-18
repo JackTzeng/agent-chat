@@ -3,7 +3,7 @@
 //
 // 先照原本的方式直接送；送不出去、而且是「暫時性」的失敗（網路斷、對方伺服器 5xx、送太快 429）才放進這裡，
 // 存在 state.outbox（程式重新啟動也不會丟），背景依退避時間重送。
-//  - 同一個頻道＋對象，前一則沒送出去，後面的就先等，不會亂序。
+//  - 同一個頻道＋對象，前一則沒送出去，後面的就先等，不會亂序；新的直接傳送也會排在待補送的後面（inOrder＋defer）。
 //  - 同一個內容在排隊中只會有一筆（去重），不會因為兩個地方都排了就送兩次。
 //  - 太舊的（預設 12 小時）就放棄、標成失敗：過時的提醒送到也沒意義。
 //  - 永久性的錯誤（token 錯、被封鎖、本月額度用完）不會排進來，由呼叫的地方照原本方式回報。
@@ -19,7 +19,7 @@ const MAX_PENDING = 200, MAX_HISTORY = 50;
 const keyOf = (channel, target, payload) => crypto.createHash('sha1').update(channel + '\n' + target + '\n' + JSON.stringify(payload)).digest('hex').slice(0, 16);
 const preview = (payload) => {
   const p = payload || {};
-  const t = p.text != null ? p.text : Array.isArray(p.texts) ? p.texts.join(' ') : '';
+  const t = p.text != null ? p.text : Array.isArray(p.texts) ? p.texts.join(' ') : p.file ? '📎 ' + require('path').basename(String(p.file)) : '';
   return String(t).replace(/\s+/g, ' ').trim().slice(0, 80);
 };
 
@@ -58,6 +58,29 @@ function create(ctx) {
     while (s.items.length > MAX_PENDING) finish(s, s.items[0], 'failed', '排隊太多，最舊的放棄');
     console.log('📮 送出失敗，稍後重送（#' + item.id + ' ' + channel + '）：' + item.lastError);
     changed(); schedule();
+    return item;
+  }
+
+  // 🔢 v3.57.1 送出順序：同一個頻道＋對象的直接傳送排成一條線（inOrder），前面還有待補送的，新訊息就排到後面（defer），
+  // 不會「後發先到」。不同對象互不影響。
+  const lanes = new Map();
+  function inOrder(channel, target, fn) {
+    const k = channel + '|' + String(target);
+    const p = (lanes.get(k) || Promise.resolve()).then(fn, fn);
+    const tail = p.catch(() => {});
+    lanes.set(k, tail);
+    tail.then(() => { if (lanes.get(k) === tail) lanes.delete(k); });
+    return p;
+  }
+  function hasPending(channel, target) { return S().items.some((x) => x.channel === channel && x.target === String(target)); }
+  // 不是送失敗、只是要排在前面那筆後面：不去重（同樣的內容再發一次也要送）、不用等退避時間
+  function defer({ channel, target, payload, label = '' }) {
+    if (!channel || target == null) return null;
+    const s = S(), t = now(), id = ++s.seq;
+    const item = { id, key: keyOf(channel, String(target), payload) + ':' + id, channel, target: String(target), payload, label: String(label || '').slice(0, 40), created: t, tries: 0, nextAt: t, lastError: '', deferred: true };
+    s.items.push(item);
+    while (s.items.length > MAX_PENDING) finish(s, s.items[0], 'failed', '排隊太多，最舊的放棄');
+    changed(); schedule(10);
     return item;
   }
 
@@ -118,7 +141,7 @@ function create(ctx) {
   function start() { schedule(1500); }
   function stop() { if (timer) clearTimeout(timer); timer = null; }
 
-  return { register, unregister, add, tick, snapshot, retry, drop, start, stop };
+  return { register, unregister, add, defer, inOrder, hasPending, tick, snapshot, retry, drop, start, stop };
 }
 
 // HTTP 狀態碼 → 要不要重送（0＝連不上、逾時）

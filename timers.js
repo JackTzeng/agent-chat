@@ -11,6 +11,8 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const jsonstore = require('./jsonstore');
 
 const MIN_EVERY = 15;          // 最短每 15 分鐘一次（每次都會用到 CLI 額度）
 const MAX_TIMERS = 50;
@@ -177,16 +179,46 @@ exports.describe = describe;
 exports.computeNext = computeNext;
 exports.parsePhrase = parsePhrase;
 
+// timers.json 的結構檢查：不對就當壞檔（保留原檔、用備份），不會被空白資料覆蓋
+function validateStore(d) {
+  const timers = d.timers == null ? [] : d.timers, proposals = d.proposals == null ? [] : d.proposals;
+  if (!Array.isArray(timers) || !Array.isArray(proposals)) throw new Error('timers／proposals 不是陣列');
+  const ok = (x) => x && typeof x === 'object' && Number.isFinite(Number(x.id)) && x.schedule && typeof x.schedule === 'object';
+  if (!timers.every(ok) || !proposals.every(ok)) throw new Error('有排程的格式不對');
+  return { ...d, seq: Number(d.seq) || 0, timers, proposals };
+}
+exports.validateStore = validateStore;
+
 exports.create = function create(ctx) {
   const FILE = path.join(ctx.DATA_DIR, 'timers.json');
   const RUNS = path.join(ctx.DATA_DIR, 'timer-runs.jsonl');
-  let S = { seq: 0, timers: [], proposals: [] };
-  try { S = { ...S, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch {}
-  const save = () => { try { fs.writeFileSync(FILE + '.tmp', JSON.stringify(S, null, 2)); fs.renameSync(FILE + '.tmp', FILE); } catch (e) { console.error('排程存檔失敗：' + e.message); } };
+  // 💾 v3.57.1：壞掉的 timers.json 不會再被空白資料蓋掉（jsonstore：保留壞檔、用 .bak 還原、讀不到就唯讀）
+  const box = jsonstore.open(FILE, { defaults: { seq: 0, timers: [], proposals: [] }, validate: validateStore, label: '排程檔 timers.json' });
+  const S = box.data;
+  const save = () => box.save(S);
   const byId = (id) => S.timers.find((t) => t.id === Number(id));
-  const changed = () => { save(); if (ctx.onChange) ctx.onChange(); };
+  // 背景的變動（觸發、做完、恢復）：存不進去只記錄，第一次失敗通知你
+  let saveWarned = false;
+  const changed = () => {
+    try { save(); saveWarned = false; }
+    catch (e) {
+      console.error('排程存檔失敗：' + e.message);
+      if (!saveWarned && ctx.notify) { saveWarned = true; try { ctx.notify({ timer: { id: 0, name: '排程存檔' }, agent: null, status: 'failed', summary: '⚠️ 排程存檔失敗（' + e.message + '），重新啟動後最近的變動可能不見。請檢查 data 資料夾能不能寫入。' }); } catch {} }
+    }
+    if (ctx.onChange) ctx.onChange();
+  };
+  // 你做的修改（新增、修改、刪除、開關、核准）：存不進去就還原記憶體並回報失敗，不會顯示「已儲存」
+  function commit(undo) {
+    try { save(); }
+    catch (e) { try { undo(); } catch {} throw Object.assign(new Error('排程存檔失敗，這次的修改沒有生效：' + e.message), { code: 'SAVE_FAILED' }); }
+    if (ctx.onChange) ctx.onChange();
+  }
+  const snap = (t) => JSON.parse(JSON.stringify(t));
+  const restore = (t, before) => { for (const k of Object.keys(t)) delete t[k]; Object.assign(t, before); };
   let recent = [];
   try { recent = fs.readFileSync(RUNS, 'utf8').trim().split('\n').slice(-MAX_RUNS_LOG).map((l) => JSON.parse(l)); } catch {}
+  // 還原或空白重來時：序號從所有看得到的編號接下去，不會重複用到舊的編號
+  S.seq = Math.max(Number(S.seq) || 0, ...S.timers.map((t) => Number(t.id) || 0), ...S.proposals.map((p) => Number(p.id) || 0), ...recent.map((r) => Number(r && r.timerId) || 0));
   function logRun(entry) {
     const e = { ts: Date.now(), ...entry };
     recent.push(e); if (recent.length > MAX_RUNS_LOG) recent.splice(0, recent.length - MAX_RUNS_LOG);
@@ -219,39 +251,63 @@ exports.create = function create(ctx) {
     return agent ? ctx.pinPrecheck(agent, t.precheck) : null;
   }
   function repin(t) { const p = pinOf(t); if (p) { t.precheckPin = { hash: p.hash, files: p.files, at: Date.now() }; } else delete t.precheckPin; delete t.precheckBlocked; }
-  function create(input) {
+  function build(input) {
     if (S.timers.length >= MAX_TIMERS) throw new Error('排程最多 ' + MAX_TIMERS + ' 個');
-    const t = { id: ++S.seq, ...clean(input), runs: 0, done: false };
+    const t = { id: S.seq + 1, ...clean(input), runs: 0, done: false, rev: 1 };
     repin(t);
     t.nextRun = t.enabled ? computeNext(t, Date.now() - 1) : null;
     if (t.schedule.kind === 'once' && t.schedule.at < Date.now() - 60000) throw new Error('執行時間已經過了');
-    S.timers.push(t); changed();
     return t;
+  }
+  function create(input) {
+    const t = build(input);
+    const seq0 = S.seq;
+    S.seq = t.id; S.timers.push(t);
+    commit(() => { S.timers.splice(S.timers.indexOf(t), 1); S.seq = seq0; });
+    return t;
+  }
+  // 🔒 排程被修改、刪除、開關、重新核准：版本 +1，正在跑的前置檢查作廢（回來時不會派工）。
+  // 成員已經在做（不是在檢查）就不動 t.active——它同時是「上一次還沒做完」的防護，清掉會重複觸發
+  function invalidate(t, why) {
+    t.rev = (Number(t.rev) || 1) + 1;
+    if (t.active && t.active.checking) {
+      logRun({ timerId: t.id, name: t.name, agentId: t.active.agentId, status: 'cancelled', summary: '前置檢查進行中' + why + '，這次不叫醒成員' });
+      delete t.active;
+    }
   }
   function update(id, input) {
     const t = byId(id);
     if (!t) throw new Error('找不到這個排程');
+    const before = snap(t);
     const merged = { ...t, ...input, schedule: input.schedule || t.schedule, days: input.days || t.days, hours: 'hours' in input ? input.hours : t.hours };
-    Object.assign(t, clean(merged, t));
+    const next = clean(merged, t);
+    invalidate(t, '排程被修改了');
+    Object.assign(t, next);
     repin(t); // 你在網頁存檔＝看過並核准這個指令
     if (input.schedule) t.done = false;
     t.nextRun = t.enabled ? computeNext(t, Date.now() - 1) : null;
-    changed();
+    commit(() => restore(t, before));
     return t;
   }
   function remove(id) {
     const i = S.timers.findIndex((t) => t.id === Number(id));
     if (i < 0) throw new Error('找不到這個排程');
-    S.timers.splice(i, 1); changed();
+    const t = S.timers[i], before = snap(t);
+    invalidate(t, '排程被刪除了');
+    S.timers.splice(i, 1);
+    commit(() => { restore(t, before); S.timers.splice(i, 0, t); });
   }
   function setEnabled(id, on) {
     const t = byId(id);
     if (!t) throw new Error('找不到這個排程');
     if (on && t.schedule.kind === 'once' && t.done) throw new Error('這個只做一次的排程已經做過了');
+    const before = snap(t);
+    if (!on) invalidate(t, '排程被停用了');
     t.enabled = !!on;
     delete t.paused;
     t.nextRun = on ? computeNext(t, Date.now() - 1) : null;
-    changed(); return t;
+    commit(() => restore(t, before));
+    return t;
   }
 
   // 有新任務開始：恢復「被成員暫停」的排程（只限那個小組的成員；你自己暫停的不會被恢復）
@@ -299,11 +355,15 @@ exports.create = function create(ctx) {
       t.last = { ...(t.last || {}), skippedAt: Date.now() };
       return 'skipped';
     }
-    t.active = { at: Date.now(), key, manual };
+    // 這一次觸發的憑證：前置檢查回來時要排程還在、憑證相同、版本沒變才派工（v3.57.1）
+    const token = crypto.randomBytes(6).toString('hex');
+    const rev = t.rev = Number(t.rev) || 1;
+    t.active = { at: Date.now(), key, manual, token, agentId: agent.id };
     t.firedKey = key;
-    const wake = (checkOut) => {
-      const r = ctx.dispatch(agent, header(t, why, checkOut), { via: 'timer', timerId: t.id, sessionTag: t.ownSession ? 'x' + t.id : null, fresh: !!t.ownSession && !t.keepSession, manual: !!manual, system: false });
-      logRun({ timerId: t.id, name: t.name, agentId: agent.id, status: r === 'queued' ? 'queued' : 'started', manual, why });
+    const plan = snap({ agentId: agent.id, prompt: t.prompt, ownSession: t.ownSession, keepSession: t.keepSession }); // 觸發當下的設定
+    const wake = (checkOut, who = agent) => {
+      const r = ctx.dispatch(who, header({ ...t, prompt: plan.prompt }, why, checkOut), { via: 'timer', timerId: t.id, timerRun: token + ':' + rev, sessionTag: plan.ownSession ? 'x' + t.id : null, fresh: !!plan.ownSession && !plan.keepSession, manual: !!manual, system: false });
+      logRun({ timerId: t.id, name: t.name, agentId: who.id, status: r === 'queued' ? 'queued' : 'started', manual, why });
       return r;
     };
     // 手動執行一定叫醒成員；自動執行有前置檢查就先檢查
@@ -323,7 +383,10 @@ exports.create = function create(ctx) {
       return 'blocked';
     }
     t.active.checking = true;
+    // 檢查期間排程被刪除、停用、修改或改派：作廢（invalidate 已記錄），什麼都不做
+    const stale = () => byId(t.id) !== t || !t.active || t.active.token !== token || (Number(t.rev) || 1) !== rev || t.agentId !== plan.agentId;
     runPrecheck(t, agent).then((res) => {
+      if (stale()) { console.log('⏰ 排程「' + t.name + '」：前置檢查期間排程被改過，這次的結果作廢'); return; }
       const out = String(res.out || '').trim();
       if (res.code === 0 && !out) {
         delete t.active;
@@ -333,10 +396,23 @@ exports.create = function create(ctx) {
         changed();
         return;
       }
-      if (t.active) delete t.active.checking;
+      // 成員要重新查：檢查的這段時間可能被刪掉或改了設定
+      const who = ctx.agentById(plan.agentId);
+      if (!who) {
+        delete t.active;
+        t.last = { at: Date.now(), status: 'failed', summary: '找不到成員（可能被刪除了）', key };
+        logRun({ timerId: t.id, name: t.name, status: 'failed', summary: t.last.summary });
+        changed(); return;
+      }
+      delete t.active.checking;
       const note = res.code !== 0 ? '（前置檢查結束碼 ' + res.code + (res.timedOut ? '，逾時' : '') + (res.error ? '：' + res.error : '') + '）\n' : '';
-      wake((note + out).slice(0, 4000) || '（沒有輸出）');
+      wake((note + out).slice(0, 4000) || '（沒有輸出）', who);
       changed();
+    }).catch((e) => {
+      // 派工或存檔出錯：不要讓排程卡在「進行中」6 小時
+      console.error('⏰ 排程「' + t.name + '」前置檢查後處理失敗：' + e.message);
+      if (t.active && t.active.token === token && t.active.checking) delete t.active;
+      logRun({ timerId: t.id, name: t.name, agentId: plan.agentId, status: 'failed', summary: '前置檢查後處理失敗：' + e.message });
     });
     return 'checking';
   }
@@ -373,9 +449,13 @@ exports.create = function create(ctx) {
   }
 
   // 成員做完：記下結果，決定要不要通知
-  function onDone({ timerId, agent, segments, stopped }) {
+  function onDone({ timerId, timerRun, agent, segments, stopped }) {
     const t = byId(timerId);
     if (!t) return;
+    // v3.57.1：舊的一輪（已經有新的一輪在跑）做完，不覆蓋新一輪的狀態
+    const [runToken, runRev] = String(timerRun || '').split(':');
+    if (runToken && t.active && t.active.token && t.active.token !== runToken) { console.log('⏰ 排程「' + t.name + '」：舊的一輪做完了，結果不套用'); return; }
+    const sameRev = !runRev || Number(runRev) === (Number(t.rev) || 1);
     const text = (segments || []).filter((s) => s.type === 'text').map((s) => s.text).join('\n').trim();
     const err = (segments || []).filter((s) => s.type === 'error').map((s) => s.text).join(' / ');
     const quiet = /【無異常】/.test(text);
@@ -399,7 +479,7 @@ exports.create = function create(ctx) {
     t.last = { at: Date.now(), status, summary, notified: notify, quietReason: why };
     delete t.active;
     t.last.idle = false;
-    if (pause && status !== 'failed') {
+    if (pause && status !== 'failed' && sameRev) { // 成員做的期間你改過排程：它的「暫停」是針對舊設定，不套用
       t.enabled = false; t.nextRun = null;
       t.paused = { by: agent ? agent.id : null, reason: short(pause[1] || '所有工作都完成了', 200), at: Date.now() };
       t.last.paused = true;
@@ -419,7 +499,7 @@ exports.create = function create(ctx) {
     if (t.active) { t.last = { at: Date.now(), status: 'interrupted', summary: '程式重新啟動，這次中斷了' }; delete t.active; }
     if (t.enabled && !t.nextRun && t.schedule.kind !== 'once') t.nextRun = computeNext(t, Date.now());
   }
-  save();
+  try { save(); } catch (e) { console.error('排程存檔失敗：' + e.message); } // 唯讀（讀不到原檔）時不會寫
 
   // ---------- 成員提出的排程建議（要使用者核准）----------
   // 【排程建議】每天 08:30｜整理昨天的帳並寫進表單
@@ -465,20 +545,26 @@ exports.create = function create(ctx) {
     const t = byId(id);
     if (!t) throw new Error('找不到這個排程');
     if (!t.precheck) throw new Error('這個排程沒有前置檢查');
-    repin(t); changed(); return t;
+    const before = snap(t);
+    invalidate(t, '前置檢查重新核准了');
+    repin(t); commit(() => restore(t, before)); return t;
   }
   function acceptProposal(id, edits = {}) {
     const i = S.proposals.findIndex((p) => p.id === Number(id));
     if (i < 0) throw new Error('找不到這個排程建議');
     const p = S.proposals[i];
-    const t = create({ ...p, ...edits, createdBy: p.agentId });
-    S.proposals.splice(S.proposals.indexOf(p), 1); changed();
+    const t = build({ ...p, ...edits, createdBy: p.agentId });
+    const seq0 = S.seq, at = S.proposals.indexOf(p);
+    S.seq = t.id; S.timers.push(t); S.proposals.splice(at, 1);
+    commit(() => { S.timers.splice(S.timers.indexOf(t), 1); S.proposals.splice(at, 0, p); S.seq = seq0; });
     return t;
   }
   function dismissProposal(id) {
     const i = S.proposals.findIndex((p) => p.id === Number(id));
     if (i < 0) throw new Error('找不到這個排程建議');
-    S.proposals.splice(i, 1); changed();
+    const p = S.proposals[i];
+    S.proposals.splice(i, 1);
+    commit(() => S.proposals.splice(i, 0, p));
   }
 
   const view = (t) => ({ ...t, desc: describe(t), agentName: (ctx.agentById(t.agentId) || {}).name || t.agentId });

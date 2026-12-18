@@ -3,6 +3,7 @@
 const caps = require('./caps');
 const fs = require('fs');
 const path = require('path');
+const jsonstore = require('./jsonstore');
 const { cleanChecks } = require('./harness');
 
 const DEFAULT_STAGES = [
@@ -169,14 +170,31 @@ function parseHandoff(text) {
   return { to: toLine ? toLine[1].trim().replace(/^@/, '') : '', content };
 }
 
+// tasks.json 的結構檢查：不對就當壞檔（保留原檔、用備份），不會被空白資料覆蓋
+function validateStore(d) {
+  const tasks = d.tasks == null ? [] : d.tasks;
+  if (!Array.isArray(tasks)) throw new Error('tasks 不是陣列');
+  if (!tasks.every((t) => t && typeof t === 'object' && Number.isFinite(Number(t.id)))) throw new Error('有任務的格式不對');
+  return { ...d, seq: Number(d.seq) || 0, tasks };
+}
+exports.validateStore = validateStore;
+
 exports.create = function create(ctx) {
   const FILE = path.join(ctx.DATA_DIR, 'tasks.json');
   const HIST = path.join(ctx.DATA_DIR, 'workflow-history');
   const TDIR = path.join(ctx.DATA_DIR, 'tasks'), RUNS = path.join(TDIR, 'runs'), ARCHIVE = path.join(TDIR, 'archive.jsonl');
-  let store = { seq: 0, tasks: [] };
-  try { store = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {}
-  if (!Array.isArray(store.tasks)) store.tasks = [];
+  // 💾 v3.57.1：壞掉的 tasks.json 不會再被空白資料蓋掉（jsonstore：保留壞檔、用 .bak 還原、讀不到就唯讀）
+  const box = jsonstore.open(FILE, { defaults: { seq: 0, tasks: [] }, validate: validateStore, label: '任務檔 tasks.json' });
+  const store = box.data;
   const runsFile = (id) => path.join(RUNS, Number(id) + '.jsonl');
+  // 序號從所有看得到的編號接下去（執行紀錄、封存、現有任務），還原後新任務不會寫進舊任務的紀錄
+  {
+    let top = Number(store.seq) || 0;
+    for (const t of store.tasks) top = Math.max(top, Number(t.id) || 0);
+    try { for (const f of fs.readdirSync(RUNS)) { const n = parseInt(f, 10); if (n > top) top = n; } } catch {}
+    try { for (const l of fs.readFileSync(ARCHIVE, 'utf8').split('\n')) { let id = 0; try { id = Number(JSON.parse(l).id) || 0; } catch {} if (id > top) top = id; } } catch {}
+    store.seq = top;
+  }
   // 超過 100 件：最舊、已結束的任務搬到 archive.jsonl（不再默默消失）；進行中的任務一律留著
   function archiveOverflow() {
     let extra = store.tasks.length - KEEP_TASKS;
@@ -192,8 +210,10 @@ exports.create = function create(ctx) {
   }
   const save = () => {
     archiveOverflow();
-    fs.writeFileSync(FILE + '.tmp', JSON.stringify(store, null, 2)); fs.renameSync(FILE + '.tmp', FILE);
+    if (box.readOnly) { if (!roWarned) { roWarned = true; console.error('[tasks] 任務檔唯讀中（啟動時讀不到原檔），變動只留在記憶體'); } return; }
+    box.save(store);
   };
+  let roWarned = false;
   // 執行紀錄：每一輪一行，只增不改
   function addRun(task, entry) {
     if (entry.type === 'turn') entry.n = task.runCount = (task.runCount || 0) + 1;

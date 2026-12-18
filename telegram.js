@@ -55,26 +55,52 @@ const MAX_FILE = 20 * 1024 * 1024; // Telegram bot 能下載的檔案上限
 // 📮 Telegram 送不出去時：連不上（沒有 error_code）、429、5xx 才交給 outbox 稍後重送；400／401／403（被封鎖、token 錯）重送也沒用
 const tgRetryable = (e) => !e.code || e.code === 429 || e.code >= 500;
 function makeSay(call, ctx, channel, label) {
+  const ob = ctx && ctx.outbox && ctx.outbox.inOrder ? ctx.outbox : null;
+  // 🔢 同一個對象排成一條線：前面還有待補送的，這則也排到 outbox 後面（不會後發先到）
+  const inLane = (chatId, fn) => (ob ? ob.inOrder(channel, String(chatId), fn) : fn());
+  const waiting = (chatId) => !!(ob && ob.hasPending(channel, chatId));
   async function say(chatId, text) {
     text = String(text || '').trim() || '（空白）';
     const parts = [];
     for (let i = 0; i < text.length; i += 3800) parts.push(text.slice(i, i + 3800));
-    for (let i = 0; i < parts.length; i++) {
-      try { await call('sendMessage', { chat_id: chatId, text: parts[i], disable_web_page_preview: true }); }
-      catch (e) {
-        const queue = tgRetryable(e) && ctx && ctx.outbox;
-        console.error('Telegram 傳送失敗' + (queue ? '，稍後會自動重送' : '') + '：' + e.message);
-        if (queue) for (const t of parts.slice(i)) ctx.outbox.add({ channel, target: chatId, payload: { text: t }, label, error: e.message });
-        return;
+    return inLane(chatId, async () => {
+      for (let i = 0; i < parts.length; i++) {
+        if (waiting(chatId)) { for (const t of parts.slice(i)) ob.defer({ channel, target: chatId, payload: { text: t }, label }); return; }
+        try { await call('sendMessage', { chat_id: chatId, text: parts[i], disable_web_page_preview: true }); }
+        catch (e) {
+          const queue = tgRetryable(e) && ctx && ctx.outbox;
+          console.error('Telegram 傳送失敗' + (queue ? '，稍後會自動重送' : '') + '：' + e.message);
+          if (queue) for (const t of parts.slice(i)) ctx.outbox.add({ channel, target: chatId, payload: { text: t }, label, error: e.message });
+          return;
+        }
       }
-    }
+    });
   }
-  // 給 outbox 重送用：一次一段
+  async function uploadFile(chatId, file) {
+    const ext = path.extname(file).toLowerCase();
+    const isImg = IMG_EXT.includes(ext), isVid = VIDEO_EXT.includes(ext);
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append(isImg ? 'photo' : isVid ? 'video' : 'document', new Blob([fs.readFileSync(file)]), path.basename(file));
+    await call(isImg ? 'sendPhoto' : isVid ? 'sendVideo' : 'sendDocument', form, true);
+  }
+  // 檔案也走同一條線：前面有待補送的文字就排在後面（檔案本身送失敗不重送，維持原本行為）
+  async function sendMedia(chatId, file) {
+    return inLane(chatId, async () => {
+      if (waiting(chatId)) { ob.defer({ channel, target: chatId, payload: { file }, label }); return; }
+      try { await uploadFile(chatId, file); } catch (e) { console.error('Telegram 傳送檔案失敗：' + e.message); }
+    });
+  }
+  // 給 outbox 重送用：一次一段（或一個排在後面的檔案）
   async function resend(chatId, payload) {
+    if (payload && payload.file) {
+      try { await uploadFile(chatId, String(payload.file)); return { ok: true }; }
+      catch (e) { return { ok: false, retry: e.code ? tgRetryable(e) : false, error: e.message }; } // 檔案不見了（沒有 code）就不重送
+    }
     try { await call('sendMessage', { chat_id: chatId, text: String(payload.text || ''), disable_web_page_preview: true }); return { ok: true }; }
     catch (e) { return { ok: false, retry: tgRetryable(e), error: e.message }; }
   }
-  return { say, resend };
+  return { say, resend, sendMedia };
 }
 function makeClient(token, signal, ctx, channel, label) {
   const API = apiBase() + '/bot' + token;
@@ -86,15 +112,7 @@ function makeClient(token, signal, ctx, channel, label) {
     if (!j.ok) throw Object.assign(new Error(j.description || 'HTTP ' + r.status), { code: j.error_code });
     return j.result;
   }
-  const { say, resend } = makeSay(call, ctx, channel, label);
-  async function sendMedia(chatId, file) {
-    const ext = path.extname(file).toLowerCase();
-    const isImg = IMG_EXT.includes(ext), isVid = VIDEO_EXT.includes(ext);
-    const form = new FormData();
-    form.append('chat_id', String(chatId));
-    form.append(isImg ? 'photo' : isVid ? 'video' : 'document', new Blob([fs.readFileSync(file)]), path.basename(file));
-    try { await call(isImg ? 'sendPhoto' : isVid ? 'sendVideo' : 'sendDocument', form, true); } catch (e) { console.error('Telegram 傳送檔案失敗：' + e.message); }
-  }
+  const { say, resend, sendMedia } = makeSay(call, ctx, channel, label);
   const typing = (chatId) => call('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
   async function download(fileId) {
     const f = await call('getFile', { file_id: fileId });
@@ -370,19 +388,8 @@ exports.start = function start(ctx) {
     return j.result;
   }
 
-  const { say, resend } = makeSay(call, ctx, 'tg:main', 'Telegram');
+  const { say, resend, sendMedia } = makeSay(call, ctx, 'tg:main', 'Telegram');
   if (ctx.outbox) ctx.outbox.register('tg:main', resend);
-
-  async function sendMedia(chatId, file) {
-    const ext = path.extname(file).toLowerCase();
-    const isImg = IMG_EXT.includes(ext), isVid = VIDEO_EXT.includes(ext);
-    const method = isImg ? 'sendPhoto' : isVid ? 'sendVideo' : 'sendDocument';
-    const field = isImg ? 'photo' : isVid ? 'video' : 'document';
-    const form = new FormData();
-    form.append('chat_id', String(chatId));
-    form.append(field, new Blob([fs.readFileSync(file)]), path.basename(file));
-    try { await call(method, form, true); } catch (e) { console.error('Telegram 傳送檔案失敗：' + e.message); }
-  }
 
   // 回覆中用 ![](路徑) 顯示的本機檔案（限該成員工作資料夾、20MB 內）
   function mediaFiles(agent, text) {
@@ -971,3 +978,4 @@ exports.start = function start(ctx) {
     }
   })();
 };
+exports._makeSay = makeSay; // 測試用

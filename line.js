@@ -304,14 +304,24 @@ function create(ctx) {
       const r = await reply(tok.replyToken, parts, options, group);
       if (r.status === 200) return { ok: true, via: 'reply' };
     }
-    const p = await push(userId, parts, options, group);
-    if (!p.ok && pushRetryable(p) && ctx.outbox) {
-      ctx.outbox.add({ channel: 'line', target: userId, payload: { texts: parts, options: options || [], group }, label: group ? 'LINE 群組' : 'LINE', error: p.error });
-      note('傳給 LINE 失敗，稍後會自動重送：' + p.error);
-      return { ...p, via: 'push', queued: true };
-    }
-    if (!p.ok) note('傳給 LINE 失敗：' + p.error);
-    return { ...p, via: 'push' };
+    // 🔢 v3.57.1 推播排成一條線：同一個對象前面還有待補送的，這則排到 outbox 後面（不會後發先到）。
+    // 上面用 reply token 的回覆不排隊：那是回應對方剛傳的訊息，而且不扣每月推播額度
+    const label = group ? 'LINE 群組' : 'LINE', payload = { texts: parts, options: options || [], group };
+    const doPush = async () => {
+      if (ctx.outbox && ctx.outbox.hasPending && ctx.outbox.hasPending('line', userId)) {
+        ctx.outbox.defer({ channel: 'line', target: userId, payload, label });
+        return { ok: true, via: 'push', queued: true, deferred: true };
+      }
+      const p = await push(userId, parts, options, group);
+      if (!p.ok && pushRetryable(p) && ctx.outbox) {
+        ctx.outbox.add({ channel: 'line', target: userId, payload, label, error: p.error });
+        note('傳給 LINE 失敗，稍後會自動重送：' + p.error);
+        return { ...p, via: 'push', queued: true };
+      }
+      if (!p.ok) note('傳給 LINE 失敗：' + p.error);
+      return { ...p, via: 'push' };
+    };
+    return ctx.outbox && ctx.outbox.inOrder ? ctx.outbox.inOrder('line', String(userId), doPush) : doPush();
   }
   const loading = (userId) => request('POST', '/v2/bot/chat/loading/start', { chatId: userId, loadingSeconds: 60 }).catch(() => {});
 

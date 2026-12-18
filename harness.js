@@ -3,6 +3,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const jsonstore = require('./jsonstore');
 const { spawn } = require('child_process');
 const proctree = require('./proctree');
 
@@ -52,10 +53,17 @@ exports.create = function create(ctx) {
   const DIR = path.join(ctx.DATA_DIR, 'harness');
   fs.mkdirSync(DIR, { recursive: true });
   const GFILE = path.join(DIR, 'guides.json'), MFILE = path.join(DIR, 'memory.json'), RFILE = path.join(DIR, 'runs.jsonl');
-  const load = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
-  const write = (f, v) => { fs.writeFileSync(f + '.tmp', JSON.stringify(v, null, 2)); fs.renameSync(f + '.tmp', f); };
-  const G = load(GFILE, { seq: 0, guides: [], proposals: [] });
-  const M = load(MFILE, { seq: 0, items: [] });
+  // 💾 v3.57.1：守則、記憶檔壞掉不會再被空白資料蓋掉（jsonstore：保留壞檔、用 .bak 還原、讀不到就唯讀）
+  const arrays = (...keys) => (d) => {
+    for (const k of keys) { if (d[k] == null) d[k] = []; if (!Array.isArray(d[k]) || !d[k].every((x) => x && typeof x === 'object')) throw new Error(k + ' 格式不對'); }
+    d.seq = Math.max(Number(d.seq) || 0, ...keys.flatMap((k) => d[k].map((x) => Number(x.id) || 0)));
+    return d;
+  };
+  const gBox = jsonstore.open(GFILE, { defaults: { seq: 0, guides: [], proposals: [] }, validate: arrays('guides', 'proposals'), label: '守則檔 harness/guides.json' });
+  const mBox = jsonstore.open(MFILE, { defaults: { seq: 0, items: [] }, validate: arrays('items'), label: '記憶檔 harness/memory.json' });
+  const write = (f, v) => (f === GFILE ? gBox : mBox).save(v);
+  const G = gBox.data;
+  const M = mBox.data;
   const saveG = () => { G.guides = G.guides.slice(-MAX_GUIDES); G.proposals = G.proposals.slice(-MAX_PROPOSALS); write(GFILE, G); docs(); changed(); };
   const saveM = () => { M.items = M.items.slice(-MAX_MEMORY); write(MFILE, M); docs(); changed(); };
   const changed = () => ctx.broadcast({ agentId: '*', kind: 'harness' });

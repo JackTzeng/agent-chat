@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.57.0';
+const VERSION = '3.57.1';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -1328,7 +1328,7 @@ function startRun(agent, userText, opts = {}) {
   } else if (!blocked) {
     try { ({ cmd, args, stdinPrompt } = buildCommand(agent, sid, prompt)); } catch (e) { blocked = e.message; }
   }
-  const meta = { from: opts.from, via: opts.via, cc: opts.cc, taskId: opts.taskId, stageId: opts.stageId, system: opts.system, interject: opts.interject, shift: opts.shift, timerId: opts.timerId, scope: opts.scope };
+  const meta = { from: opts.from, via: opts.via, cc: opts.cc, taskId: opts.taskId, stageId: opts.stageId, system: opts.system, interject: opts.interject, shift: opts.shift, timerId: opts.timerId, timerRun: opts.timerRun, scope: opts.scope };
 
   const shownText = opts.pauseNote ? '⏸ 專案暫停：請成員寫交班筆記，重啟後換成全新的對話接手' : opts.shift ? '🔄 換班：' + (opts.manualShift ? '你要求換班' : '對話已經很長') + '，請成員寫交班筆記，之後換成全新的對話接手' : opts.shown || userText;
   appendHistory(agent.id, { role: 'user', text: shownText, ...meta, ts: Date.now() });
@@ -1359,7 +1359,7 @@ function startRun(agent, userText, opts = {}) {
     if (quotaStop) agyQuotaNotifySender(agent, opts, userText);
     broadcast({ agentId: agent.id, kind: 'segment', segment: run.segments[0] });
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
     if (opts.taskId) tasks.onTurnDone(agent, run, opts, null);
     setImmediate(pump);
     return;
@@ -1373,7 +1373,7 @@ function startRun(agent, userText, opts = {}) {
     run.outcome = 'error';
     broadcast({ agentId: agent.id, kind: 'segment', segment: run.segments[0] });
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: '', relayTo: [] });
     if (opts.taskId) tasks.onTurnDone(agent, run, opts, null);
     setImmediate(pump);
     return;
@@ -1463,7 +1463,7 @@ function startRun(agent, userText, opts = {}) {
       // 專案暫停（立刻停）：這一輪先停下，記下來，重啟時接著做
       emit({ kind: 'tool', text: '⏸ 專案暫停，這一輪先停下（重啟後會接著做）' });
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: true, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: true, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId });
       if (opts.taskId) tasks.noteInterrupt(agent, opts, before, '專案暫停', run, 'paused');
       if (agent.engine === 'codex') { setTimeout(readCodexUsage, 500); codexContext(key); }
       const rec = state.pause[run.interrupt.pause] || pauseOf(agent);
@@ -1484,14 +1484,14 @@ function startRun(agent, userText, opts = {}) {
       if (agent.engine === 'codex') setTimeout(readCodexUsage, 500);
       if (urgent) {
         // 先做緊急的事（照它自己的任務與對話），做完再接著原本被打斷的工作
-        const back = { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: opts.via, resume: true, system: true, timerId: opts.timerId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust };
+        const back = { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: opts.via, resume: true, system: true, timerId: opts.timerId, timerRun: opts.timerRun, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust };
         pending.unshift({ agentId: agent.id, text: (run.interrupt.text ? run.interrupt.text + '\n\n' : '') + '（緊急的事處理完了，請繼續原本的工作）', opts: back });
         pending.unshift({ agentId: agent.id, text: urgent.text, opts: urgent.opts });
         pump();
         return;
       }
       startRun(agentById(agent.id) || agent, run.interrupt.text,
-        { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: run.interrupt.via, interject: true, timerId: opts.timerId, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, ...(isLocal && opts.from ? { from: opts.from } : {}) }); // 🖥 本地 LLM：插話後的回覆一樣交還原本派工的同事
+        { taskId: opts.taskId, stageId: opts.stageId, hops: opts.hops, via: run.interrupt.via, interject: true, timerId: opts.timerId, timerRun: opts.timerRun, sessionTag: opts.sessionTag, scope: opts.scope, trust: opts.trust, ...(isLocal && opts.from ? { from: opts.from } : {}) }); // 🖥 本地 LLM：插話後的回覆一樣交還原本派工的同事
       pump();
       return;
     }
@@ -1511,7 +1511,7 @@ function startRun(agent, userText, opts = {}) {
       const note = run.segments.filter((s) => s.type === 'text').map((s) => s.text).join('\n\n').trim();
       if (!run.stopped) finishShift(agent, key, run, note);
       finish();
-      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId, shift: true, pauseNote: !!opts.pauseNote });
+      hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: [], taskId: opts.taskId, shift: true, pauseNote: !!opts.pauseNote });
       pump();
       return;
     }
@@ -1563,7 +1563,7 @@ function startRun(agent, userText, opts = {}) {
     if (giveBack && hops >= maxHops()) emit({ kind: 'tool', text: '⛔ 已達自動轉交上限（' + maxHops() + ' 次），回覆沒有交還給 ' + giveBack.name });
     else if (giveBack) targets.push(giveBack);
     finish();
-    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
+    hooks.emit('done', { outcome: run.outcome, agent, timerId: opts.timerId, timerRun: opts.timerRun, stopped: !!run.stopped, tg: opts.tg, line: opts.line, via: opts.via, segments: run.segments, meta: run.meta, relayTo: hops < maxHops() ? targets : [], taskId: opts.taskId });
 
     if (opts.taskId && !run.silentStop) tasks.onTurnDone(agent, run, opts, before);
     if (hops < maxHops()) for (const t of targets) dispatch(t, replyText, { from: agent.id, hops: hops + 1 });
@@ -1785,6 +1785,15 @@ const timers = require('./timers').create({
   pinPrecheck: (agent, command) => afterturnLib.commandPin(command, agent.cwd), pinDiff: afterturnLib.pinDiff,
   isPaused: (agent) => !!pauseOf(agent),
 });
+// 💾 v3.57.1：排程、任務、守則、記憶檔啟動時讀不懂（已用備份還原／沒有備份／讀不到）→ 跟狀態檔一樣，整個專案先暫停並提示
+const storeIssues = require('./jsonstore').issueText();
+if (storeIssues) {
+  const why = '💾 資料檔出了狀況：' + storeIssues + '（壞掉的檔案改名成 .corrupt-時間 保留在 data 資料夾）。請確認沒問題後按「▶ 重啟」';
+  if (state.pause.all) state.pause.all.reason += '\n' + why;
+  else state.pause.all = { at: Date.now(), reason: why, mode: 'finish', via: 'system', phase: 'paused', restart: [], notes: 0 };
+  console.error('⚠️ ' + why.replace(/^💾 /, '') + '。整個專案先暫停（自動派工、排程都不會跑）。');
+  saveState();
+}
 // 前置檢查：在成員的工作資料夾跑一行指令（不花 AI 額度），60 秒逾時，連子程式一起關
 function runPrecheck(agent, command) {
   return new Promise((resolve) => {
@@ -2332,12 +2341,12 @@ const server = http.createServer(async (req, res) => {
 
     // ---- ⏰ 排程 ----
     if (p === '/api/timers' && req.method === 'GET') return send(res, 200, timers.snapshot());
-    if (p === '/api/timers' && req.method === 'POST') { try { return send(res, 200, timers.create(await readBody(req))); } catch (e) { return send(res, 400, { error: e.message }); } }
+    if (p === '/api/timers' && req.method === 'POST') { try { return send(res, 200, timers.create(await readBody(req))); } catch (e) { return send(res, e.code === 'SAVE_FAILED' ? 500 : 400, { error: e.message }); } }
     if ((m0 = p.match(/^\/api\/timers\/proposals\/(\d+)(\/accept)?$/))) {
       try {
         if (req.method === 'POST' && m0[2]) return send(res, 200, timers.acceptProposal(m0[1], await readBody(req)));
         if (req.method === 'DELETE' && !m0[2]) { timers.dismissProposal(m0[1]); return send(res, 200, { ok: true }); }
-      } catch (e) { return send(res, 400, { error: e.message }); }
+      } catch (e) { return send(res, e.code === 'SAVE_FAILED' ? 500 : 400, { error: e.message }); }
     }
     if ((m0 = p.match(/^\/api\/timers\/(\d+)(\/run|\/enable|\/disable|\/repin)?$/))) {
       try {
@@ -2346,7 +2355,7 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'POST' && m0[2] === '/repin') return send(res, 200, timers.approvePrecheck(m0[1])); // 🔒 看過被改的腳本後重新核准
         if (req.method === 'POST' && m0[2] === '/run') return send(res, 200, { result: timers.runNow(m0[1]) });
         if (req.method === 'POST' && m0[2]) return send(res, 200, timers.setEnabled(m0[1], m0[2] === '/enable'));
-      } catch (e) { return send(res, 400, { error: e.message }); }
+      } catch (e) { return send(res, e.code === 'SAVE_FAILED' ? 500 : 400, { error: e.message }); }
     }
 
     // ---- 🐞 問題回報 ----
@@ -3101,7 +3110,7 @@ server.on('error', (e) => {
 });
 server.listen(PORT, HOST, () => {
   updater.afterStart((n, failed) => hooks.emit('restarted', { ...n, version: VERSION, failed }));
-  if (stateRecovered) setTimeout(() => hooks.emit('state-recovered', { text: state.pause.all ? state.pause.all.reason.replace(/^💾 /, '') : '狀態檔損毀，已還原' }), 3000).unref();
+  if (stateRecovered || storeIssues) setTimeout(() => hooks.emit('state-recovered', { text: state.pause.all ? state.pause.all.reason.replace(/^💾 /, '') : '資料檔損毀，已還原' }), 3000).unref();
   timers.start();
   if (pending.length) { console.log('   📮 接著處理上次留下的 ' + pending.length + ' 則排隊訊息' + (Object.keys(state.pause).length ? '（專案暫停中，按「▶ 重啟」才會放行）' : '')); setTimeout(pump, 1500).unref(); }
   for (const scope of Object.keys(state.pause)) console.log('   ⏸ ' + pauseScopeLabel(scope) + '暫停中');
