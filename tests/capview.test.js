@@ -43,3 +43,39 @@ test('助理的能力清單：資料、動作行、CLI、落差警告', () => {
   const r3 = capview.build({ ...a, engine: 'agy' }, { todoKeeper: true, caps: {}, agyReadNoFiles: true });
   assert.ok(!r3.warnings.some((w) => /不能讀檔/.test(w)));
 });
+
+test('一輪結束後的規則（turnRules）：群組不轉交、不交還、不收守則／決策；本地 LLM 只交還', () => {
+  const { turnRules, allowAction } = require('../capview');
+  const pm = { id: 'pm', engine: 'claude' }, local = { id: 'l', engine: 'openai' }, solo = { id: 's', engine: 'claude', standalone: true };
+  assert.deepEqual(turnRules(pm, {}), { group: false, relay: true, giveBack: false, lessons: true });
+  assert.deepEqual(turnRules(pm, { trust: 'group' }), { group: true, relay: false, giveBack: false, lessons: false });
+  assert.deepEqual(turnRules(pm, { line: { group: true } }), { group: true, relay: false, giveBack: false, lessons: false }, '舊的 LINE 群組標記也算');
+  assert.equal(turnRules(pm, { taskId: 3 }).relay, false, '任務模式由流程決定交接');
+  assert.equal(turnRules(pm, { taskId: 3 }).lessons, false);
+  assert.equal(turnRules(solo, {}).lessons, false, '獨立成員不收守則');
+  assert.deepEqual(turnRules(local, { from: 'pm' }), { group: false, relay: false, giveBack: true, lessons: false });
+  assert.equal(turnRules(local, { from: 'pm', trust: 'group' }).giveBack, false);
+  assert.equal(turnRules(local, {}).giveBack, false, '沒有派工者就不交還');
+  // 設定檔修改提案：只有照顧別人的成員、只在一般對話
+  const mt = { id: 'm', engine: 'claude', maintains: ['bot'] };
+  assert.equal(allowAction(mt, 'mdProposal', {}), true);
+  assert.equal(allowAction(mt, 'mdProposal', { trust: 'group' }), false);
+  assert.equal(allowAction(pm, 'mdProposal', {}), false);
+});
+
+test('維運：群組那一輪、沒正常結束的那一輪不收【修改設定檔】', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const maintLib = require('../maint');
+  const handlers = [], logs = [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-maint-'));
+  const m = maintLib.create({ state: {}, saveState() {}, hooks: { on: (e, f) => handlers.push(f) }, broadcast() {}, agentById: () => null, agents: [],
+    AGENT_MD_DIR: dir, SOURCE_DIR: dir, readAudit: () => [], loadHistory: () => [], recentFeedback: () => [], parseAgentMd: () => ({}),
+    parseSourceProfile: () => ({}), backupFile() {}, logExchange: (a, i, o) => logs.push(o), sourceFile: () => '', afterWrite() {} });
+  const agent = { id: 'm', name: '維修', engine: 'claude', maintains: ['bot'] };
+  const text = '【修改設定檔】檔案=bot.md｜原因=x\n```\nhi\n```';
+  handlers[0]({ agent, trust: 'group', outcome: 'ok', segments: [{ type: 'text', text }] });
+  assert.match(logs.pop(), /群組訊息觸發/);
+  handlers[0]({ agent, outcome: 'error', segments: [{ type: 'text', text }] });
+  assert.match(logs.pop(), /沒有正常結束/);
+  assert.equal(m.pending().length, 0);
+});
