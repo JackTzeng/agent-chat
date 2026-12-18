@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.60.0';
+const VERSION = '3.61.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -2140,10 +2140,10 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
-function sendFile(res, file) {
+function sendFile(res, file, extra) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, { error: 'not found' });
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, ...(extra || {}) });
     fs.createReadStream(file).pipe(res);
   });
 }
@@ -2884,7 +2884,8 @@ const server = http.createServer(async (req, res) => {
     const pubRoot = path.join(ROOT, 'public');
     const file = path.resolve(pubRoot, '.' + (p === '/' ? '/index.html' : p));
     if (!inside(pubRoot, file)) return send(res, 403, 'forbidden', 'text/plain');
-    return sendFile(res, file);
+    // v3.61.0：前端拆成多個檔案，更新後瀏覽器不能拿快取的舊 js／css 配新的 index.html
+    return sendFile(res, file, { 'Cache-Control': 'no-cache' });
   } catch (e) {
     if (!e.status) console.error('API 錯誤 ' + req.method + ' ' + p + '：', e);
     return send(res, e.status || 500, { error: e.status ? e.message : '內部錯誤，請查看伺服器日誌' });
