@@ -4,10 +4,12 @@
 module.exports = function create(d) {
   const { send, updater, runs, agentById, tasks } = d;
   const done = (...a) => { send(...a); return true; };
+  // 重新啟動只會中斷正在跑的任務；等回覆／等核准的任務重啟後原樣保留
+  const taskCounts = () => { const a = tasks.actives(), tasksRunning = a.filter((t) => t.status === 'running').length; return { tasks: tasksRunning, tasksWaiting: a.length - tasksRunning }; };
   return async function route(req, res, p, url) {
     let m0;
     // ---- ⬆️ 更新與重新啟動 ----
-    if (p === '/api/update' && req.method === 'GET') return done(res, 200, { ...updater.status(), busy: [...runs.keys()].map((id) => (agentById(id) || {}).name || id), tasks: tasks.actives().length });
+    if (p === '/api/update' && req.method === 'GET') return done(res, 200, { ...updater.status(), busy: [...runs.keys()].map((id) => (agentById(id) || {}).name || id), ...taskCounts() });
     if (p === '/api/update/check' && req.method === 'POST') return done(res, 200, await updater.check());
     if (p === '/api/update/failed' && req.method === 'DELETE') { updater.clearFailed(); return done(res, 200, { ok: true }); }
     if (p === '/api/update' && req.method === 'POST') {

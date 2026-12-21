@@ -39,6 +39,9 @@ test('one-click update, start.bat migration, rollback, restart and problem repor
   git(tmp, 'clone', '-q', remote, app);
   fs.writeFileSync(path.join(app, 'start.bat'), fs.readFileSync(path.join(app, 'start.bat'), 'utf8').replace('cd /d "%~dp0"', 'cd /d "%~dp0"\r\nset AGENT_ALLOWED_ROOTS=C:\\EM_reports_copy'));
 
+  // 一件停在「等您回覆」的任務：重新啟動不會中斷它，不能算成「正在執行」
+  fs.mkdirSync(path.join(app, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'data', 'tasks.json'), JSON.stringify({ v: 2, seq: 1, tasks: [{ id: 1, status: 'waiting_user', teamId: 'main', owner: { type: 'team', id: 'main' }, goal: '等回覆', log: [], createdAt: Date.now(), updatedAt: Date.now() }] }));
   const port = await freePort();
   const proc = spawn(process.execPath, ['launcher.js'], {
     cwd: app, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -70,6 +73,8 @@ test('one-click update, start.bat migration, rollback, restart and problem repor
   let st = await api('/api/update');
   assert.equal(st.launcher, true);
   assert.equal(st.version, oldVersion);
+  assert.equal(st.tasks, 0, 'waiting_user 不算正在執行');
+  assert.equal(st.tasksWaiting, 1);
   let ck = await api('/api/update/check', 'POST');
   assert.equal(ck.ok, true, JSON.stringify(ck));
   assert.equal(ck.behind, 0);

@@ -416,7 +416,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.60.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.60.1'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -3391,13 +3391,14 @@ function openTimerForm(t, fromProposal) {
 async function openUpdate() {
   let st;
   try { st = await api('/api/update'); } catch (e) { toast(e.message); return; }
-  const busyNote = (st.busy.length ? st.busy.join('、') + ' 正在工作' : '') + (st.tasks ? (st.busy.length ? '，' : '') + '有 ' + st.tasks + ' 件任務進行中' : '');
+  const busyNote = (st.busy.length ? st.busy.join('、') + ' 正在工作' : '') + (st.tasks ? (st.busy.length ? '，' : '') + '有 ' + st.tasks + ' 件任務正在執行' : '');
   openModal(`<h2>⬆️ 更新／重新啟動</h2>
     <p class="lead">目前是 v${esc(st.version)}。更新會從 GitHub 下載新版本，然後自動重新啟動；新版本如果起不來，會自動退回原本的版本。</p>
     ${st.failed ? `<div class="warn-box">⚠️ 上次更新到 ${esc(st.failed.toVersion || st.failed.to || '')} 後無法啟動，已自動退回 v${esc(st.failed.fromVersion || '')}。<button id="up_failrep">🐞 產生問題回報</button><button id="up_failok">知道了</button></div>` : ''}
     ${st.launcher ? '' : `<div class="warn-box">這次不是用新版 start.bat 啟動的，沒辦法自動重啟。請關掉黑色視窗、重新執行 start.bat 一次，之後就能一鍵更新。</div>`}
     <div id="up_info" class="help">檢查中…</div>
     ${busyNote ? `<p class="help warn-line">⚠️ ${esc(busyNote)}：重新啟動會中斷正在進行的工作（任務會暫停，之後回覆就能繼續）。</p>` : ''}
+    ${st.tasksWaiting ? `<p class="help">另有 ${st.tasksWaiting} 件任務在等回覆或核准，重新啟動不受影響。</p>` : ''}
     <p class="help">沒勾「記住這台電腦」的話，重新啟動後要再輸入一次密碼。</p>
     <div class="modal-actions"><button id="up_restart" ${st.launcher ? '' : 'disabled'}>🔄 只重新啟動</button><span class="spacer"></span><button id="up_close">關閉</button><button class="primary" id="up_go" disabled>⬆️ 更新並重新啟動</button></div>`);
   $('up_close').onclick = closeModal;
