@@ -5,7 +5,7 @@ avatar: 🛡
 role: 審查 Skill 裡會自動執行的指令
 standalone: true
 engine: claude
-model: claude-opus-5-5
+model: claude-opus-5-6
 perm: plan
 cwd: ./workspace/skill-review
 modules: skillReview, fresh

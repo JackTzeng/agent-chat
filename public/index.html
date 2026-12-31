@@ -417,7 +417,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.62.0'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.62.1'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1007,8 +1007,9 @@ input.addEventListener('input', autoGrow);
 // 順序與各 CLI 官方的模型選單一致；清單外的模型可以選「自訂…」自己輸入
 const MODELS = {
   claude: [
-    ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5'],
-    ['claude-fable-5-2', 'Fable 5.2（需方案支援）'],
+    ['claude-opus-5-6', 'Opus 5.6（需 Claude Code 2.1.354 以上）'], ['claude-sonnet-5-6', 'Sonnet 5.6（需 Claude Code 2.1.354 以上）'],
+    ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-2', 'Fable 5.2（需方案支援）'],
+    ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'],
   ],
   // Antigravity：實際可用的模型請在 PowerShell 輸入 agy models 查看；要和 Claude／Codex 交叉檢查，請選 gemini 開頭的
   agy: [
@@ -1016,13 +1017,12 @@ const MODELS = {
     ['gemini-4-argon-high', 'Gemini 4 Argon（high，需方案支援）'], ['gemini-4-argon-medium', 'Gemini 4 Argon（medium，需方案支援）'],
   ],
   codex: [
-    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
-    ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-6.1-terra', 'GPT-6.1 Terra'],
-    ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna'],
-    ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
+    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦，需 Codex 0.177.3 以上）'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'],
+    ['gpt-6.1-terra', 'GPT-6.1 Terra'], ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'],
+    ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna（最省）'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
   ],
 };
-const DEFAULT_MODEL = { claude: 'claude-opus-5-5', codex: 'gpt-6.2-sol', agy: 'gemini-3.8-flash-high', openai: '' };
+const DEFAULT_MODEL = { claude: 'claude-opus-5-6', codex: 'gpt-6.2-sol', agy: 'gemini-3.8-flash-high', openai: '' };
 MODELS.openai = []; // 🖥 本地 LLM：按「測試連線」後從伺服器的 /v1/models 帶入（llama-server 不檢查名稱，留「預設」也可以）
 const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex', agy: 'Google Antigravity（agy）', openai: '🖥 本地 LLM（OpenAI 相容）' };
 const AGY_LABEL = {
