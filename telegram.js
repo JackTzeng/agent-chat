@@ -2,6 +2,7 @@
 // 設定可以在網頁上的「📱 Telegram」完成（貼 token、用配對碼綁定手機），
 // 也可以寫在 agents.json 的 "telegram" 區塊，或用環境變數 TELEGRAM_BOT_TOKEN
 'use strict';
+const subagents = require('./subagents');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('node:crypto');
@@ -183,7 +184,8 @@ async function sendReply(cl, chatId, agent, segments, withLabel) {
   segments = finalSegments(segments);
   const texts = segments.filter((s) => s.type === 'text').map((s) => s.text);
   const errors = segments.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
-  let body = [...texts, ...errors].join('\n\n') || '（' + agent.name + ' 這一輪沒有回覆內容）';
+  const sw = subagents.warning(segments);
+  let body = [...texts, ...errors, ...(sw ? [sw] : [])].join('\n\n') || '（' + agent.name + ' 這一輪沒有回覆內容）';
   if (withLabel) body = labelOf(agent) + '\n\n' + body;
   await cl.say(chatId, body);
   for (const f of mediaFilesOf(agent, texts.join('\n'))) await cl.sendMedia(chatId, f);
@@ -932,7 +934,7 @@ exports.start = function start(ctx) {
     const final = finalSegments(segments);
     const texts = final.filter((s) => s.type === 'text').map((s) => s.text);
     const errors = final.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
-    let body = label(agent) + (steps ? '（' + steps + ' 個步驟）' : '') + '\n\n' + [...texts, ...errors].join('\n\n');
+    let body = label(agent) + (steps ? '（' + steps + ' 個步驟）' : '') + '\n\n' + [...texts, ...errors, ...[subagents.warning(segments)].filter(Boolean)].join('\n\n');
     if (relayTo && relayTo.length) body += '\n\n📨 轉交給 ' + relayTo.map(label).join('、');
     const files = mediaFiles(agent, texts.join('\n'));
     for (const id of chats) {

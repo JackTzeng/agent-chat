@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.60.1';
+const VERSION = '3.62.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -21,6 +21,7 @@ const todoLib = require('./todo');
 const docsLib = require('./docs');
 const caps = require('./caps');
 const capview = require('./capview');
+const subagents = require('./subagents'); // 🤖 子代理模組
 const mods = require('./modules'); // 🧩 成員模組（agent.modules）
 const toolsLib = require('./tools');
 const harnessLib = require('./harness');
@@ -208,7 +209,7 @@ function blockedHelp(reason) {
 // 🖥 本地 LLM 成員只做文字對話：用不到的設定（模組、資料表、資料夾、工具限制、輪流、插話…）執行時一律不看
 // 可以用的（v3.57）：📚 文件資料夾、📊 資料表、📄 角色設定檔、🧹 每則開新對話（fresh）——都是系統先準備好資料附給它，不需要模型寫動作行；
 // 額外資料夾只用來讓系統讀文件資料夾（一律唯讀，模型自己讀不到檔案）
-const LOCAL_UNUSED = ['brief', 'todoKeeper', 'skillReviewer', 'maintains', 'afterTurn', 'env', 'tools', 'allowedTools', 'disallowedTools', 'takeTurns', 'canInterrupt', 'canHandoffTo', 'rtk', 'effort', 'permissionMode', 'sandbox', 'agyAccess'];
+const LOCAL_UNUSED = ['subagents', 'brief', 'todoKeeper', 'skillReviewer', 'maintains', 'afterTurn', 'env', 'tools', 'allowedTools', 'disallowedTools', 'takeTurns', 'canInterrupt', 'canHandoffTo', 'rtk', 'effort', 'permissionMode', 'sandbox', 'agyAccess'];
 const LOCAL_MODULES = ['fresh'];
 const stripLocal = (a) => {
   const o = { ...a }; for (const k of LOCAL_UNUSED) delete o[k];
@@ -653,7 +654,7 @@ function capabilityReport(a) {
 // 🧰 告訴它能寫什麼、系統收不收，問同一個判斷（capview.allowAction）：群組那一輪不收排程，就不提排程
 const actionFacts = (agent) => ({ todoKeeper: isTodoKeeper(agent), handoffTargets: allowedTargets(agent), canUrgent: canUrgent(agent), hasTools: tools.names(agent.id).length > 0 });
 const allowAction = (agent, key, opts) => capview.allowAction(agent, key, opts, actionFacts(agent));
-function fullHeader(agent, opts) { const th = allowAction(agent, 'tool', opts) ? tools.promptHint(agent.id) : ''; return (opts.taskId ? tasks.promptHeader(agent, opts) : freeHeader(agent)) + (allowAction(agent, 'schedule', opts) ? '\n' + timers.promptHint() : '') + (th ? '\n' + th : ''); }
+function fullHeader(agent, opts) { const th = allowAction(agent, 'tool', opts) ? tools.promptHint(agent.id) : ''; return (opts.taskId ? tasks.promptHeader(agent, opts) : freeHeader(agent)) + (allowAction(agent, 'schedule', opts) ? '\n' + timers.promptHint() : '') + (th ? '\n' + th : '') + (opts.subOn ? '\n\n' + subagents.promptHint(agent, subagents.settings(agent).acts && caps.of(agent).acts) : ''); }
 function dedupHeader(agent, opts, key) {
   const full = fullHeader(agent, opts), every = headerRefresh();
   const hash = require('crypto').createHash('sha1').update(full).digest('hex').slice(0, 12);
@@ -1027,11 +1028,36 @@ function cancelTask(taskId) {
 // 一個群組裡說過的話不會出現在另一個群組或你的對話裡。沒有 scope＝你本人的主對話
 const sessionKey = (agent, opts) => (opts.taskId ? 't' + opts.taskId + ':' + agent.id : opts.sessionTag ? opts.sessionTag + ':' + agent.id : opts.scope ? opts.scope + ':' + agent.id : agent.id);
 
-function buildCommand(agent, sid, prompt) {
+// 🤖 子代理：這一輪開或關。准不准看 capview.subagentsFor，怎麼開看 subagents.plan
+const cliVers = new Map(); // CLI 路徑 → { at, v }（10 分鐘內不重查）
+function cliVersion(engine) {
+  const bin = getBin(engine); if (!bin) return null;
+  const c = cliVers.get(bin); if (c && Date.now() - c.at < 600000) return c.v;
+  let v = null;
+  try {
+    const sh = IS_WIN && !/\.exe$/i.test(bin);
+    const out = execFileSync(sh && /\s/.test(bin) ? '"' + bin + '"' : bin, ['--version'], { encoding: 'utf8', shell: sh, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000, env: security.safeEnvironment() });
+    const m = /(\d+)\.(\d+)\.(\d+)/.exec(out); if (m) v = m.slice(1, 4).map(Number);
+  } catch {}
+  cliVers.set(bin, { at: Date.now(), v });
+  return v;
+}
+const foreignSeen = new Map(); // 成員 → 啟動後才發現的其他子代理名稱（下一輪起禁止）
+function subagentPlan(agent, opts) {
+  return subagents.plan(agent, capview.subagentsFor(agent, opts), { version: cliVersion, caps: caps.of(agent), remembered: [...(foreignSeen.get(agent.id) || [])],
+    writeFile: (a, json) => {
+      const dir = path.join(DATA_DIR, 'subagents'), file = path.join(dir, a.id + '.json'), text = JSON.stringify(json, null, 2);
+      let cur = null; try { cur = fs.readFileSync(file, 'utf8'); } catch {}
+      if (cur !== text) { fs.mkdirSync(dir, { recursive: true }); writeFileAtomic(file, text); }
+      return file;
+    } });
+}
+
+function buildCommand(agent, sid, prompt, extra) {
   security.checkAgent(agent);
   if (sid && !/^[a-zA-Z0-9_-]{1,128}$/.test(sid)) throw new Error('不合法的 CLI Session ID');
   // 🔌 v3.60.0：各引擎的啟動參數在 engines/<引擎>.js（Adapter）；權限照樣只由 security／caps 判斷
-  return engines.command(agent, sid, prompt);
+  return engines.command(agent, sid, prompt, extra);
 }
 
 function short(s, n = 120) {
@@ -1046,7 +1072,7 @@ function writeAudit(agent, run, input) {
     const file = path.join(dir, agent.id + '.jsonl');
     const o = run.opts || {};
     const rec = { ts: Date.now(), agent: agent.id, via: o.via || 'web', tgUser: o.tgUser || null, input: security.redact(String(input || '').slice(0, 16000)),
-      calls: run.calls.map((c) => ({ tool: c.name, command: c.input && (c.input.command || c.input.file_path || c.input.pattern) || '', exitCode: c.exitCode, isError: !!c.isError, output: c.output || '' })),
+      calls: run.calls.map((c) => ({ tool: c.name, ...(c.sub ? { sub: c.sub } : {}), command: c.input && (c.input.command || c.input.file_path || c.input.pattern) || '', exitCode: c.exitCode, isError: !!c.isError, output: c.output || '' })),
       reply: security.redact(run.segments.filter((x) => x.type === 'text').map((x) => x.text).join('\n\n').slice(0, 8000)),
       errors: run.segments.filter((x) => x.type === 'error').map((x) => x.text), cliExit: run.exitCode != null ? run.exitCode : null,
       ms: Date.now() - run.startedAt, stopped: !!run.stopped, shift: !!o.shift };
@@ -1195,7 +1221,9 @@ function startRun(agent, userText, opts = {}) {
       return { ...m, notes: r.notes };
     } };
   }
-  const prompt = isLocal ? '' : buildPrompt(agent, userText, opts);
+  let subPlan = null, cliEnv = null;
+  if (!isLocal && !blocked) { try { subPlan = subagentPlan(agent, opts); } catch (e) { blocked = '子代理設定有問題：' + e.message; } }
+  const prompt = isLocal ? '' : buildPrompt(agent, userText, subPlan && subPlan.on ? { ...opts, subOn: true } : opts);
   if (!blocked && agent.engine === 'agy' && state.agyHold && state.agyHold[agent.id]) blocked = '唯讀限制沒有擋住（上一輪有檔案被改），已暫停這位成員';
   // 🪫 agy 額度用完：同事轉交、任務、排程直接退回（不浪費一次呼叫）；你自己直接傳的訊息照樣試，成功就自動解除
   let quotaStop = null;
@@ -1206,7 +1234,7 @@ function startRun(agent, userText, opts = {}) {
   if (!blocked && isLocal) {
     try { localllm.checkBaseUrl(localllm.settings(agent).baseUrl); cmd = 'local-llm'; } catch (e) { blocked = e.message; }
   } else if (!blocked) {
-    try { ({ cmd, args, stdinPrompt } = buildCommand(agent, sid, prompt)); } catch (e) { blocked = e.message; }
+    try { ({ cmd, args, stdinPrompt, env: cliEnv } = buildCommand(agent, sid, prompt, { subagents: subPlan })); } catch (e) { blocked = e.message; }
   }
   const meta = { from: opts.from, via: opts.via, cc: opts.cc, taskId: opts.taskId, stageId: opts.stageId, system: opts.system, interject: opts.interject, shift: opts.shift, timerId: opts.timerId, timerRun: opts.timerRun, scope: opts.scope };
 
@@ -1221,6 +1249,12 @@ function startRun(agent, userText, opts = {}) {
   broadcast({ agentId: agent.id, kind: 'busy', busy: true });
 
   const finish = () => {
+    try { // 🤖 沒收到結束的子代理補上「已中斷／結果不明」；沒做完的在對話裡提醒
+      const cut = !!(run.stopped || run.interrupt) || run.outcome === 'error';
+      for (const seg of subagents.closeOpen(run.segments, cut, agent.engine !== 'codex' || subagents.codexReports(run.segments.some((x) => x.type === 'sub') ? cliVersion('codex') : null))) { run.segments.push(seg); broadcast({ agentId: agent.id, kind: 'segment', segment: seg }); }
+      const w = cut ? '' : subagents.warning(run.segments);
+      if (w) { const seg = { type: 'tool', text: w }; run.segments.push(seg); broadcast({ agentId: agent.id, kind: 'segment', segment: seg }); }
+    } catch (e) { console.error('整理子代理結果失敗：', e); }
     appendHistory(agent.id, { role: 'assistant', segments: run.segments, meta: run.meta, taskId: opts.taskId, scope: opts.scope, ts: Date.now() });
     if (agent.standalone) writeAudit(agent, run, userText);
     const errSeg = run.segments.find((x) => x.type === 'error');
@@ -1270,7 +1304,7 @@ function startRun(agent, userText, opts = {}) {
   // 透過 cmd.exe 執行時，含空白或特殊符號的參數（例如資料夾路徑）要加引號
   const spawnArgs = needShell ? args.map((x) => (/[\s&|<>^()]/.test(x) && !x.includes('"') ? '"' + x + '"' : x)) : args;
   const proc = isLocal ? proctree.track(localStart(agent, llmReq))
-    : proctree.track(spawn(spawnCmd, spawnArgs, { cwd: agent.cwd, shell: needShell, env: { ...security.safeEnvironment(), ...(agent.env || {}) }, windowsHide: true }));
+    : proctree.track(spawn(spawnCmd, spawnArgs, { cwd: agent.cwd, shell: needShell, env: { ...security.safeEnvironment(), ...(agent.env || {}), ...(cliEnv || {}) }, windowsHide: true }));
   run.proc = proc;
   run.pid = proc.pid;
   run.cmdline = isLocal ? 'POST ' + localllm.settings(agent).baseUrl + '/chat/completions' : [cmd, ...args].map((x) => (/[\s"']/.test(x) ? JSON.stringify(x) : x)).join(' ');
@@ -1297,6 +1331,19 @@ function startRun(agent, userText, opts = {}) {
       return;
     }
     if (e.kind === 'done') { run.meta = agent.engine === 'agy' ? agyMeta(e.meta, Date.now() - run.startedAt) : e.meta || ''; run.finished = true; if (e.stats) run.stats = e.stats; return; }
+    if (e.kind === 'agents') { // 🤖 只查資料時，名單裡有沒擋到的子代理（可能會改檔）→ 提醒，下一輪起禁止
+      if (!subPlan || !subPlan.on || subPlan.acts !== false) return;
+      const extra = e.names.filter((n) => n !== subagents.HELPER && !subPlan.foreign.includes(n));
+      if (extra.length) { foreignSeen.set(agent.id, new Set([...(foreignSeen.get(agent.id) || []), ...extra])); emit({ kind: 'tool', text: '⚠️ 這個環境還有其他子代理：' + short(extra.join('、'), 160) + '。它們不受「只查資料」限制，下一輪起會禁止' }); }
+      return;
+    }
+    if (e.kind === 'sub') {
+      const { kind, call, ...rest } = e;
+      if (call) run.calls.push({ ...call, at: Date.now() });
+      const seg = { type: 'sub', ...rest }; if (seg.text) seg.text = security.redact(seg.text);
+      run.segments.push(seg); broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
+      return;
+    }
     if (e.kind === 'toolres') {
       // 工具結果：記進稽核紀錄；被擋下或失敗的顯示一行
       let c = e.id && run.calls.find((x) => x.id === e.id);
@@ -1304,7 +1351,7 @@ function startRun(agent, userText, opts = {}) {
       const m = /exit(?:ed with)? code[:\s]+(\d+)/i.exec(e.text || ''); // Claude「exit code N」、agy「Command exited with code N」
       c.isError = e.isError; c.exitCode = e.exitCode != null ? e.exitCode : m ? Number(m[1]) : e.isError ? null : 0;
       c.output = security.redact(String(e.text || '').slice(0, 2000));
-      if (e.isError && (agent.engine === 'claude' || agent.engine === 'agy')) {
+      if (e.isError && !e.sub && (agent.engine === 'claude' || agent.engine === 'agy')) {
         const seg = { type: 'tool', text: '⛔ ' + short(e.text || '工具執行失敗', 160) };
         run.segments.push(seg); broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
       }
@@ -1315,6 +1362,7 @@ function startRun(agent, userText, opts = {}) {
     run.segments.push(seg);
     broadcast({ agentId: agent.id, kind: 'segment', segment: seg });
   };
+  if (subPlan && subPlan.reason) emit({ kind: 'tool', text: '🤖 ' + subPlan.reason });
   const parse = engines.parser(agent); // 🔌 各引擎的輸出 → 統一事件（engines/<引擎>.js）
 
   let buf = '';
@@ -2005,7 +2053,8 @@ function cleanAgent(input, existingId) {
   }
   if (input.takeTurns) a.takeTurns = true;
   if (a.engine === 'claude' && input.rtk === true) a.rtk = true;
-  { const ms = mods.fromInput(input); if (ms.length) a.modules = ms; } // 🧩 成員模組（舊的 todoKeeper／brief… 旗標也認得）
+  { const ms = mods.fromInput(input).filter((k) => { const m = mods.byName(k); return !m.engines || m.engines.includes(a.engine); }); if (ms.length) a.modules = ms; } // 🧩 成員模組（舊的 todoKeeper／brief… 旗標也認得）
+  if (mods.has(a, 'subagents')) a.subagents = subagents.clean(input.subagents || (CONFIG.agents.find((x) => x.id === existingId) || {}).subagents, a.engine); // 🤖 數量、模型、能不能動手
   // ⚙️ 每輪結束後執行（沙箱外，只限獨立成員）：設定沒變就沿用原本的核准；有變＝你重新核准（記下鎖定檔案的指紋）
   if (input.afterTurn && String(input.afterTurn.command || '').trim()) {
     if (!input.standalone) throw new Error('「每輪結束後執行」只限獨立成員');

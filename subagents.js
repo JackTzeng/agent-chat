@@ -12,14 +12,15 @@ const DEFAULTS = { max: 3, model: '', acts: false };
 const HELPER = 'helper'; // 傳給 Claude 的子代理名稱
 const READ_TOOLS = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'];
 const ENGINES = ['claude', 'codex'];
-const MIN = { claude: [2, 1, 281], codex: [0, 177, 3] }; // claude：--agents 收檔案路徑；codex：有測過的最舊版本
+const MIN = { claude: [2, 1, 281], codex: [0, 180, 0] }; // claude：--agents 收檔案路徑；codex：會回報子代理完成（0.177.3 實測不會）
+const CODEX_OFF_MIN = [0, 177, 3]; // 認得 agents.enabled=false 的版本（有測過的最舊版本；更舊的傳了可能啟動失敗）
 const verText = (v) => v.join('.');
 const older = (v, min) => { for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] < min[i]; return false; };
 
 function clean(input, engine) {
   const s = input && typeof input === 'object' ? input : {};
   const n = Math.round(Number(s.max));
-  const model = String(s.model || '').trim().slice(0, 80);
+  const model = String(s.model === undefined && engine === 'claude' ? 'sonnet' : s.model || '').trim().slice(0, 80); // 沒設定過：Claude 用較省的 Sonnet；空白＝和成員一樣
   if (/[\s"'`$&|;<>%^!()]/.test(model)) throw new Error('子代理的模型名稱不能有空白或特殊符號');
   return { max: n >= 1 && n <= 8 ? n : DEFAULTS.max, model, acts: engine === 'claude' && s.acts === true };
 }
@@ -70,7 +71,7 @@ const denyable = (n) => /^[\p{L}\p{N}_:. -]{1,120}$/u.test(n); // 會進命令�
 function plan(agent, allowed, ctx) {
   if (!ENGINES.includes(agent.engine) || !allowed) return null;
   const v = ctx.version(agent.engine), min = MIN[agent.engine], cl = agent.engine === 'claude';
-  const off = (reason) => ({ off: true, reason: reason || '', deny: cl ? ['Agent', 'Task'] : [], disable: !cl && !!v && !older(v, min) }); // 舊版 Codex 不認得 agents.enabled，傳了會啟動失敗
+  const off = (reason) => ({ off: true, reason: reason || '', deny: cl ? ['Agent', 'Task'] : [], disable: !cl && !!v && !older(v, CODEX_OFF_MIN) });
   if (allowed === 'off') return off();
   if (v && older(v, min)) return off((cl ? 'Claude Code' : 'Codex') + ' 版本 ' + verText(v) + ' 太舊，子代理模組需要 ' + verText(min) + ' 以上，這一輪沒有開放子代理');
   const s = settings(agent);
@@ -119,10 +120,11 @@ function tally(segments) {
     openIds: list.filter((c) => c.st === 'run').map((c) => c.id), openBare };
 }
 // 一輪結束時，把沒收到結束事件的補上：被停止／插話／暫停＝已中斷；正常結束卻沒回報＝結果不明
-function closeOpen(segments, interrupted) {
+// codexReports＝這個版本的 Codex 會不會回報完成；不會的話沒收到不代表沒做完，不標
+function closeOpen(segments, interrupted, codexReports = true) {
   const t = tally(segments), st = interrupted ? 'stop' : 'unknown';
   const out = t.openIds.map((id) => ({ type: 'sub', event: 'end', id, st }));
-  if (t.openBare) out.push({ type: 'sub', event: 'end', bare: true, st, n: t.openBare });
+  if (t.openBare && (interrupted || codexReports)) out.push({ type: 'sub', event: 'end', bare: true, st, n: t.openBare });
   return out;
 }
 function warning(segments) {
@@ -130,4 +132,6 @@ function warning(segments) {
   return t.bad ? '⚠️ 有 ' + t.bad + ' 個子代理沒做完或沒有回報結果，這份結論可能不完整' : '';
 }
 
-module.exports = { DEFAULTS, HELPER, READ_TOOLS, MIN, clean, settings, plan, promptHint, foreignAgents, tally, closeOpen, warning };
+const codexReports = (v) => !!v && !older(v, MIN.codex);
+
+module.exports = { codexReports, DEFAULTS, HELPER, READ_TOOLS, MIN, clean, settings, plan, promptHint, foreignAgents, tally, closeOpen, warning };

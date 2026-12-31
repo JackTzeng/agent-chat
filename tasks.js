@@ -33,7 +33,7 @@ const SKIP_DOC = /^(TASK|WORKFLOW)-.+\.md$/; // 共用資料夾時各小組自�
 // 任務卡 v2（v3.52）：owner（小組或成員）、criteria（完成標準，選填）、blocked（卡在哪裡）；
 // 每一輪的執行紀錄另存 data/tasks/runs/<id>.jsonl（只增不改）；超過 100 件的舊任務搬到 data/tasks/archive.jsonl
 const KEEP_TASKS = 100;
-const BLOCK_TEXT = { user: '等使用者回覆', error: '執行出錯', budget: '超出預算', limit: '達到交接上限', restart: '伺服器重新啟動', approval: '等使用者核准', tool: '等工具跑完' };
+const BLOCK_TEXT = { user: '等使用者回覆', error: '執行出錯', budget: '超出預算', limit: '達到交接上限', restart: '伺服器重新啟動', approval: '等使用者核准', subagent: '有子代理沒做完', tool: '等工具跑完' };
 const MAX_MEMBER_TASKS = 5; // 一位獨立成員同時進行的任務上限（一次只跑一件，其他排隊）
 const DONE_MARK = /【任務完成】/;
 function cleanCriteria(v) {
@@ -428,7 +428,7 @@ exports.create = function create(ctx) {
         outcome, intent, to: intent === 'handoff' ? ho0.to : undefined,
         ms: run.startedAt ? Date.now() - run.startedAt : null, tokens: (stt.inTok || 0) + (stt.outTok || 0) || null, costUsd: stt.costUsd || null,
         exitCode: run.exitCode != null ? run.exitCode : null, summary: short(text, 600),
-        error: failed ? short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) : undefined,
+        error: failed ? short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) : undefined, subs: res.subs || undefined,
         changes: changes.slice(0, 40), moreChanges: changes.length > 40 ? changes.length - 40 : undefined });
     }
 
@@ -441,6 +441,14 @@ exports.create = function create(ctx) {
       const msg = agent.name + ' 執行出錯：' + short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) + (text ? '（已有部分回覆，保留在對話紀錄裡，但這一輪沒有正常結束）' : '');
       log(task, { type: 'error', agent: agent.id, text: msg });
       return changed(task, 'error', msg + '\n回覆內容會交給 ' + agent.name + ' 重試，或停止任務。');
+    }
+    // 🤖 有子代理沒做完：結論可能缺一塊，不自動往下交，停下來等使用者決定
+    if (res.subs && res.subs.bad) {
+      if (!isMember(task) && ctx.harness && text) ctx.harness.collect(agent, text, task.id);
+      const why = agent.name + ' 有 ' + res.subs.bad + ' 個子代理沒做完，結論可能不完整';
+      task.status = 'waiting_user'; task.waitingFor = agent.id; block(task, 'subagent', why);
+      log(task, { type: 'wait', agent: agent.id, text: why });
+      return changed(task, 'waiting_user', '🤖 ' + why + '，任務先停下來等你確認。\n可以接受就回覆「照這個結果繼續」；要補查就直接說要補哪一部分。\n\n' + short(text, 600));
     }
     if (isMember(task)) return memberTurnDone(task, agent, text);
     if (ctx.harness && text) ctx.harness.collect(agent, text, task.id);
