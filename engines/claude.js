@@ -26,6 +26,15 @@ function command(agent, sid, prompt, ctx, extra = {}) {
   return { cmd: getBin('claude'), args, ...(sub.env ? { env: sub.env } : {}) };
 }
 
+// 💬 一次性、只回文字（排工作流程用）：不沿用成員的權限、工具與資料夾設定。--tools "" ＝沒有任何內建工具；--strict-mcp-config ＝不載入 MCP
+// --tools 的空字串後面一定要接別的選項：萬一空字串在 Windows 被吃掉，CLI 會報「缺少參數」而不是放行工具
+function oneShot(agent, ctx) {
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'default', '--tools', '', '--strict-mcp-config', '--no-session-persistence'];
+  if (agent.model) args.push('--model', agent.model);
+  if (agent.effort) args.push('--effort', 'medium');
+  return { cmd: ctx.getBin('claude'), args };
+}
+
 // Claude Code 工具呼叫 → 一行人看得懂的描述
 function describeClaudeTool(b) {
   const i = b.input || {};
@@ -132,4 +141,4 @@ function parseClaude(ev, emit, seen = {}, ctx = {}) {
 
 const parser = (ctx = {}) => { const seen = {}; return (ev, emit) => parseClaude(ev, emit, seen, ctx); };
 
-module.exports = { id: 'claude', label: 'Claude Code', command, parser, parseClaude, describeClaudeTool, claudeErrorText };
+module.exports = { id: 'claude', label: 'Claude Code', command, oneShot, parser, parseClaude, describeClaudeTool, claudeErrorText };

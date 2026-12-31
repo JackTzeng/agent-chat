@@ -29,7 +29,8 @@
 - `jsonstore.js` 💾 JSON 資料檔共用讀寫（v3.57.1）：`open(file, { defaults, validate, label })` 分不存在（新資料／.tmp）、壞掉（改名 `.corrupt-時間`、用 `.bak` 還原、沒有才空白）、讀不到（唯讀，`save` 拒絕）；成功讀取就複製 `.bak`；`save` 原子寫入、失敗丟錯。timers／tasks／harness／state.json 用它；`{ restore: false }`＝安全相關的檔案（agents.json 壞了不啟動、allowed-roots.json 壞了少給權限＋唯讀），不從 .bak 還原；`issueText()` 有內容時 server.js 整個專案暫停（`storeIssues`）。新的 JSON 資料檔請用它，**不要再寫 `try { JSON.parse } catch {}` 後用預設值覆蓋**。排程：`fire` 記 `t.active.token`＋`t.rev`，`invalidate()`（改、刪、停用、重新核准）作廢檢查中的那次；使用者操作用 `commit(undo)`（失敗還原、丟 `SAVE_FAILED`）
 - `clistatus.js` 🧰 CLI 狀態頁（登入、MCP、成員用得到哪些；只看不改，只跑不耗額度的查詢指令，不回傳指令參數／網址／金鑰）
 - `diag.js`／`updater.js`／`launcher.js`／`localsettings.js`／`proctree.js` 問題回報、一鍵更新、啟動器（結束碼 75＝重新啟動）、個人設定、子程式樹關閉
-- `routes/*.js` 🧭 HTTP 路由（v3.59.0 開始從 server.js 拆出：timers／diag／update／tasks／harness）：`module.exports = (d) => async (req, res, p, url) => true|false`，只拿 server.js `routeDeps` 裡它要用的東西；server.js 的主處理函式先問 `ROUTES`。新的 API 請放這裡，不要再加進 server.js
+- `flowdraft.js` 💬 工作流程用說的（v3.63）：`start()` 請一位組員一次性排草稿（引擎的 `oneShot`＝唯讀、空的暫存資料夾；**不走 startRun**），`build()` 檢查 AI 的 JSON（id 沿用、🧪 由系統補回、🔒 只建議 `suggestUnlock`、走得到也走得完）；`rev(workflow)`＝版本（PUT /api/team 的 `workflowRev`，不符回 409）；路由 `routes/flow.js`（draft／cancel／previous）；`tasks.js` 的 `backupWorkflow`（套用前備份舊版）／`previousWorkflow`／`workflowConflict`。前端 `public/workflow.js`＋`workflow.css`（`openTeamForm`，草稿存 sessionStorage）
+- `routes/*.js` 🧭 HTTP 路由（v3.59.0 開始從 server.js 拆出：timers／diag／update／tasks／harness／flow）：`module.exports = (d) => async (req, res, p, url) => true|false`，只拿 server.js `routeDeps` 裡它要用的東西；server.js 的主處理函式先問 `ROUTES`。新的 API 請放這裡，不要再加進 server.js
 - `engines/*.js` 🔌 引擎 Adapter（v3.60.0）：`claude`／`codex`／`agy`／`openai` 各提供 `id`、`label`、`command(agent, sid, prompt, ctx)`、`parser(ctx)`（本地 LLM `virtual`，沒有 command）；`engines/index.js` 的 `create(ctx)`＝server.js `engines.command`／`engines.parser`（`buildCommand` 先過 `security.checkAgent`）。**Adapter 不放權限判斷**（caps／capview）
 - `runresult.js` 📦 每一輪的統一結果 `of(run 或 done 事件)` → `{ status, text, errors, tools, stopped, usage }`；done 事件帶 `result`。任務／排程／維運用它，不要再自己翻 `segments`
 - `public/index.html` 單檔前端（內嵌 script）、`public/office.js` 辦公室畫面
@@ -37,7 +38,7 @@
 
 ## 開發慣例
 - 不加任何 npm 相依套件；Node 18+。
-- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 38 檔全過。
+- **跑測試**：逐檔跑 `node --test tests/xxx.test.js`（`node --test tests/` 會失敗）。全部：`for f in tests/*.test.js; do node --test $f; done`。目前 40 檔全過。
 - 測試會把原始碼複製到暫存資料夾跑真的伺服器：清單由 `tests/_files.js` 自動列出 repo 根目錄所有 `.js`（`copyServer(dir, [其他檔案])`），新增模組**不用**再改測試檔；假 CLI 的環境變數用 `binPath(bin, 'claude')`（Windows 自動補 .cmd）；非 .js 的檔案（例如 `agents.example.json`、`templates/…`）才要在呼叫時列出。
 - 測試用「假 CLI」（`tests/*.test.js` 裡的 MOCK_*）加真的伺服器，環境變數：`CLAUDE_BIN`／`CODEX_BIN`／`AGY_BIN`、`AGENTCHAT_NO_UPDATE_CHECK=1`、`AGENT_ENV_ALLOWLIST`。
 - 發版：同步改 `server.js` 的 `VERSION`、`public/index.html` 的 `UI_VERSION`、`CHANGELOG.md`（最上面加一節）、必要時 `README.md`；commit 訊息用「v3.x.y：做了什麼」；推到 `main`。使用者在網頁按「⬆️ 更新／重新啟動」取得新版（updater 遇到已追蹤檔案被改動會拒絕更新，所以**開發請用另一個 clone，不要直接改正在跑的那個資料夾**）。
