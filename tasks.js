@@ -33,7 +33,8 @@ const SKIP_DOC = /^(TASK|WORKFLOW)-.+\.md$/; // 共用資料夾時各小組自�
 // 任務卡 v2（v3.52）：owner（小組或成員）、criteria（完成標準，選填）、blocked（卡在哪裡）；
 // 每一輪的執行紀錄另存 data/tasks/runs/<id>.jsonl（只增不改）；超過 100 件的舊任務搬到 data/tasks/archive.jsonl
 const KEEP_TASKS = 100;
-const BLOCK_TEXT = { user: '等使用者回覆', error: '執行出錯', budget: '超出預算', limit: '達到交接上限', restart: '伺服器重新啟動', approval: '等使用者核准', tool: '等工具跑完' };
+const ACCEPT_TEXT = '照這個結果繼續'; // 🤖 有子代理沒做完時，使用者接受目前結果的回覆
+const BLOCK_TEXT = { user: '等使用者回覆', error: '執行出錯', budget: '超出預算', limit: '達到交接上限', restart: '伺服器重新啟動', approval: '等使用者核准', subagent: '有子代理沒做完', tool: '等工具跑完' };
 const MAX_MEMBER_TASKS = 5; // 一位獨立成員同時進行的任務上限（一次只跑一件，其他排隊）
 const DONE_MARK = /【任務完成】/;
 function cleanCriteria(v) {
@@ -428,7 +429,7 @@ exports.create = function create(ctx) {
         outcome, intent, to: intent === 'handoff' ? ho0.to : undefined,
         ms: run.startedAt ? Date.now() - run.startedAt : null, tokens: (stt.inTok || 0) + (stt.outTok || 0) || null, costUsd: stt.costUsd || null,
         exitCode: run.exitCode != null ? run.exitCode : null, summary: short(text, 600),
-        error: failed ? short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) : undefined,
+        error: failed ? short(errors[0] || ('CLI 結束碼 ' + run.exitCode), 300) : undefined, subs: res.subs || undefined,
         changes: changes.slice(0, 40), moreChanges: changes.length > 40 ? changes.length - 40 : undefined });
     }
 
@@ -442,8 +443,27 @@ exports.create = function create(ctx) {
       log(task, { type: 'error', agent: agent.id, text: msg });
       return changed(task, 'error', msg + '\n回覆內容會交給 ' + agent.name + ' 重試，或停止任務。');
     }
+    // 🤖 有子代理沒做完：結論可能缺一塊，不自動往下交，停下來等使用者決定
+    // 已經停在這裡時，工具完成等系統通知又讓它跑了一輪（不是使用者的意思）→ 一樣停著，只更新等確認的內容
+    const held = task.subHold && opts.system;
+    if (held || (res.subs && res.subs.bad)) {
+      if (!isMember(task) && ctx.harness && text) ctx.harness.collect(agent, text, task.id);
+      const why = res.subs && res.subs.bad ? agent.name + ' 有 ' + res.subs.bad + ' 個子代理沒做完，結論可能不完整' : task.subHold.why;
+      const mark = (x) => DONE_MARK.test(x || '') || !!parseHandoff(x || '');
+      const keep = held && (!text || (mark(task.subHold.text) && !mark(text))); // 新的一輪沒有完成／交接標記：留著原本那份
+      task.subHold = { agent: agent.id, stageId: opts.stageId || null, text: keep ? task.subHold.text : text, why };
+      task.status = 'waiting_user'; task.waitingFor = agent.id; block(task, 'subagent', why);
+      log(task, { type: 'wait', agent: agent.id, text: why });
+      return changed(task, 'waiting_user', '🤖 ' + why + '，任務先停下來等你確認。\n可以接受就回覆「' + ACCEPT_TEXT + '」（會直接用這份結果往下走）；要補查就直接說要補哪一部分。\n\n' + short(text, 600));
+    }
+    task.subHold = null;
+    if (!isMember(task) && ctx.harness && text) ctx.harness.collect(agent, text, task.id);
+    return advance(task, agent, text, st);
+  }
+  // 這一輪的結果可以用了：完成、交接，或等使用者
+  function advance(task, agent, text, st) {
     if (isMember(task)) return memberTurnDone(task, agent, text);
-    if (ctx.harness && text) ctx.harness.collect(agent, text, task.id);
+    const stage = (id) => stageIn(task, id);
     const ho = parseHandoff(text);
     if (st && !st.next.length && text && !/[?？]\s*$/.test(text.trim())) { // 最後階段：寫完總結就完成（結尾是問句則視為在問使用者）
       return withChecks(task, agent, st, (checks) => {
@@ -718,10 +738,15 @@ exports.create = function create(ctx) {
     const t = need(id, ['waiting_user', 'error']);
     const who = ctx.agentById(t.waitingFor) || ctx.agentById((stageIn(t, t.stageId) || {}).owner) || memberOf(t);
     if (!who) throw new Error('找不到要回覆的成員');
+    const hold = t.subHold; t.subHold = null;
     if (t.budgetHold) { t.budgetHold = false; t.extraBudget = (t.extraBudget || 0) + 1; }
     t.status = 'running'; t.waitingFor = null; t.note = null; t.blocked = null;
     log(t, { type: 'reply', to: who.id, text: short(text, 300) });
     addRun(t, { type: 'reply', to: who.id, stage: t.stageId, via: via || '', text: short(text, 600) });
+    // 🤖 接受有缺的結果：直接用保留下來的那份往下走，不再叫成員重寫
+    if (hold && hold.text && hold.agent === who.id && String(text).trim().replace(/[。.!！]$/, '') === ACCEPT_TEXT) {
+      changed(t); advance(t, who, hold.text, stageIn(t, hold.stageId)); return t;
+    }
     changed(t);
     ctx.dispatch(who, String(text), { taskId: t.id, stageId: t.stageId, via });
     return t;

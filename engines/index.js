@@ -15,7 +15,7 @@ function create(ctx = {}) {
   return {
     get,
     ids: () => [...byId.keys()],
-    command: (agent, sid, prompt) => get(agent.engine).command(agent, sid, prompt, ctx),
+    command: (agent, sid, prompt, extra) => get(agent.engine).command(agent, sid, prompt, ctx, extra), // extra：{ subagents }＝這一輪的子代理設定（subagents.js 的 plan）
     parser: (agent) => get(agent.engine).parser(ctx),
   };
 }

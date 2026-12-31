@@ -5,6 +5,7 @@
 //   key   模組代號（存檔、範本 modules:、API 用）
 //   md    成員 .md「模組:」那一行寫的名字；legacyMd／flag 是舊寫法（「待辦清單能力: 是」、todoKeeper: true），仍然認得
 //   bot   某種 bot 專用：設定頁的「加入模組」選單不列出，只能由職務範本或成員 .md 開啟
+//   flag／legacyMd 只有舊模組有（v3.54 以前的旗標），新模組不用寫
 //   standalone  只限獨立成員；engines 只限這些引擎（沒寫＝都可以）
 
 const LIST = [
@@ -14,6 +15,8 @@ const LIST = [
     desc: '省 AI 額度：每則都從頭開始，只附最近 3 則對話讓它接得上話。適合 LINE 群組、查表這種一問一答的成員；要長時間連續工作的成員不要加。' },
   { key: 'skillReview', flag: 'skillReviewer', legacyMd: 'Skill 審查員', md: 'Skill 審查員', icon: '🛡', name: 'Skill 審查員',
     desc: '含會自動執行指令的 Skill 下載後交給它審查。只有<b>唯讀</b>成員的判定才算數；通過了還是要你按「核准安裝」。' },
+  { key: 'subagents', md: '子代理', icon: '🤖', name: '子代理', engines: ['claude', 'codex'],
+    desc: '工作可以拆開時，讓這位成員自己開幾個子代理（臨時幫手）同時做，做完由它彙整。子代理只活在那一輪，不會出現在成員清單。<b>每個子代理都會多用額度。</b>' },
   { key: 'todo', flag: 'todoKeeper', legacyMd: '待辦清單能力', md: '待辦清單', icon: '📋', name: '待辦清單（Google Sheet）', bot: '部門助理專用',
     desc: '每次對話先附上最新的待辦清單，它只負責聽懂並寫出動作行，由 Agent Chat 檢查權限後寫進 Sheet。由「待辦管家」範本或成員 .md 的「模組: 待辦清單」開啟。' },
 ];
@@ -31,7 +34,7 @@ function migrate(agent) {
   if (!agent) return false;
   const keys = new Set(Array.isArray(agent.modules) ? agent.modules.filter((k) => BY_KEY.has(k)) : []);
   let changed = !Array.isArray(agent.modules) ? false : keys.size !== agent.modules.length;
-  for (const m of LIST) if (m.flag in agent) { if (agent[m.flag] === true) keys.add(m.key); delete agent[m.flag]; changed = true; }
+  for (const m of LIST) if (m.flag && m.flag in agent) { if (agent[m.flag] === true) keys.add(m.key); delete agent[m.flag]; changed = true; }
   if (keys.size) { const next = order(keys); if (JSON.stringify(next) !== JSON.stringify(agent.modules)) { agent.modules = next; changed = true; } }
   else if ('modules' in agent) { delete agent.modules; changed = true; }
   return changed;
@@ -42,7 +45,7 @@ function fromInput(input) {
   const keys = new Set();
   const raw = Array.isArray(input && input.modules) ? input.modules : String((input && input.modules) || '').split(/[,，、\s]+/);
   for (const x of raw) { const m = byName(x); if (m) keys.add(m.key); }
-  for (const m of LIST) if (input && typeof input[m.flag] === 'boolean') { if (input[m.flag]) keys.add(m.key); else keys.delete(m.key); }
+  for (const m of LIST) if (m.flag && input && typeof input[m.flag] === 'boolean') { if (input[m.flag]) keys.add(m.key); else keys.delete(m.key); }
   return order(keys);
 }
 
@@ -60,7 +63,7 @@ function fromMd(lines, yes) {
   }
   return keys ? order(keys) : undefined;
 }
-const isMdKey = (k) => k === '模組' || LIST.some((m) => m.legacyMd === k);
+const isMdKey = (k) => k === '模組' || LIST.some((m) => m.legacyMd && m.legacyMd === k);
 
 // 給網頁的清單（設定頁照這份長出模組卡片）
 const catalog = () => LIST.map(({ key, icon, name, desc, bot, standalone, engines }) => ({ key, icon, name, desc, bot: bot || '', standalone: !!standalone, engines: engines || null }));

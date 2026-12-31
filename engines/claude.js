@@ -5,7 +5,7 @@
 // 🔐 能不能動手（權限、唯讀、群組）不在這裡判斷：一律由 security.js／caps.js／capview.js 決定，這裡只照設定組參數
 const short = (s, n = 120) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-function command(agent, sid, prompt, ctx) {
+function command(agent, sid, prompt, ctx, extra = {}) {
   const { getBin, rtkWanted, rtkBin, rtkSettingsFile } = ctx;
   const args = ['-p', '--output-format', 'stream-json', '--verbose'];
   if (agent.permissionMode) args.push('--permission-mode', agent.permissionMode);
@@ -13,12 +13,17 @@ function command(agent, sid, prompt, ctx) {
   if (agent.effort) args.push('--effort', agent.effort);
   for (const d of agent.extraDirs || []) if (d.mode !== 'ro') args.push('--add-dir', d.path);
   // 工具限制（獨立成員的最小權限）：--tools 只留這些內建工具；allowed/disallowed 是 Claude Code 的權限規則
-  if (agent.tools) args.push('--tools', agent.tools);
+  const sub = extra.subagents || {}; // 🤖 子代理：這一輪開或關（subagents.js 決定，這裡只組參數）
+  if (agent.tools) args.push('--tools', agent.tools + (sub.addTool ? ',' + sub.addTool : ''));
   if ((agent.allowedTools || []).length) args.push('--allowedTools', ...agent.allowedTools);
-  if ((agent.disallowedTools || []).length) args.push('--disallowedTools', ...agent.disallowedTools);
-  if (rtkWanted(agent)) { const rb = rtkBin(); if (rb) args.push('--settings', rtkSettingsFile(rb)); }
+  const deny = [...(agent.disallowedTools || []), ...(sub.deny || [])];
+  if (deny.length) args.push('--disallowedTools', ...deny);
+  if (sub.agentsFile) args.push('--agents', sub.agentsFile);
+  const rb = rtkWanted(agent) ? rtkBin() : null; // --settings 只能給一個檔：rtk 的 hook 和子代理的禁止規則合在一起
+  const settings = rb ? rtkSettingsFile(rb, sub.settingsFile) : sub.settingsFile;
+  if (settings) args.push('--settings', settings);
   if (sid) args.push('--resume', sid);
-  return { cmd: getBin('claude'), args };
+  return { cmd: getBin('claude'), args, ...(sub.env ? { env: sub.env } : {}) };
 }
 
 // Claude Code 工具呼叫 → 一行人看得懂的描述
@@ -49,16 +54,52 @@ function claudeErrorText(ev, lastText) {
   return '這一輪沒有正常結束' + (why ? '（' + why + '）' : '') + (errs.length ? '：' + errs.join('；') : '');
 }
 
+// 🤖 子代理：主對話叫 Agent 工具 → 一個子代理；之後帶 parent_tool_use_id 的訊息都是它的，task_started／task_notification 是它的開始與結束
+const isAgentTool = (n) => n === 'Agent' || n === 'Task';
+function subOf(seen, id, emit, name, call) {
+  const subs = seen.subs = seen.subs || new Map();
+  let s = subs.get(id);
+  if (!s) { s = { name: short(name || '子工作', 60), began: false, ended: false, bg: false }; subs.set(id, s); emit({ kind: 'sub', event: 'start', id, name: s.name, ...(call ? { call } : {}) }); }
+  return s;
+}
+// 子代理真的開始了：通報是哪一種（server.js 檢查允不允許）
+function began(s, id, emit, type) { if (!s.began) emit({ kind: 'subrun', id, type: String(type || s.type || ''), skill: s.skill || '' }); s.began = true; }
+function parseSub(ev, emit, seen) {
+  if (ev.parent_tool_use_id) {
+    const alias = seen.subAlias = seen.subAlias || new Map(); // 子代理再開的子代理：算在最上層那一個
+    const id = alias.get(ev.parent_tool_use_id) || ev.parent_tool_use_id, c = ev.message && ev.message.content;
+    const sk = seen.skills && seen.skills.get(id), s = subOf(seen, id, emit, sk ? 'Skill ' + sk : ev.task_description); if (sk) s.skill = sk; began(s, id, emit, ev.subagent_type);
+    for (const b of Array.isArray(c) ? c : []) {
+      if (ev.type === 'assistant' && b.type === 'tool_use') { if (isAgentTool(b.name)) alias.set(b.id, id); emit({ kind: 'sub', event: 'step', id, text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input, sub: s.name } }); }
+      if (ev.type === 'user' && b.type === 'tool_result') emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, sub: s.name,
+        text: typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x.text || '').join('\n') : '' });
+    }
+    return true;
+  }
+  const forked = ev.type === 'system' && ev.subtype === 'task_started' && ev.task_type === 'local_agent' && seen.skills && seen.skills.get(ev.tool_use_id); // Skill 開頭寫 context: fork：不經 Agent 工具就開子代理
+  if (forked) subOf(seen, ev.tool_use_id, emit, 'Skill ' + forked).skill = forked;
+  const s = ev.type === 'system' && ev.tool_use_id && seen.subs && seen.subs.get(ev.tool_use_id);
+  if (!s) return false;
+  if (ev.subtype === 'task_started') { began(s, ev.tool_use_id, emit, ev.subagent_type); s.bg = !!ev.is_backgrounded; }
+  if (ev.subtype === 'task_notification' && !s.ended) {
+    s.ended = true; const u = ev.usage || {};
+    emit({ kind: 'sub', event: 'end', id: ev.tool_use_id, st: ev.status === 'completed' ? 'ok' : 'bad', text: short(ev.summary || '', 1500), secs: u.duration_ms ? Math.round(u.duration_ms / 1000) : 0, tokens: u.total_tokens || 0 });
+  }
+  return true;
+}
+
 // 把各家 CLI 的 JSON 事件轉成統一格式：{kind:'text'|'tool'|'error'|'session'|'done', ...}
 function parseClaude(ev, emit, seen = {}, ctx = {}) {
   if (ev.type === 'rate_limit_event' && ev.rate_limit_info) { if (ctx.updateClaudeUsage) ctx.updateClaudeUsage(ev.rate_limit_info); return; }
-  if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) emit({ kind: 'session', id: ev.session_id });
+  if (parseSub(ev, emit, seen)) return; // 🤖 子代理自己的步驟與結果，不算這位成員的
+  if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) { if (Array.isArray(ev.agents)) emit({ kind: 'agents', names: ev.agents.map(String) }); emit({ kind: 'session', id: ev.session_id }); }
   else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
     const u = ev.message.usage;
     if (u && u.input_tokens != null) emit({ kind: 'ctx', tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) });
     for (const b of ev.message.content) {
       if (b.type === 'text' && b.text.trim()) { seen.lastText = b.text; emit({ kind: 'text', text: b.text }); }
-      else if (b.type === 'tool_use') emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } });
+      else if (b.type === 'tool_use' && isAgentTool(b.name)) subOf(seen, b.id, emit, (b.input || {}).description, { id: b.id, name: b.name, input: b.input }).type = (b.input || {}).subagent_type;
+      else if (b.type === 'tool_use') { if (b.name === 'Skill') (seen.skills = seen.skills || new Map()).set(b.id, String((b.input || {}).skill || '?')); emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } }); }
     }
   } else if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
     for (const b of ev.message.content) {
@@ -66,6 +107,12 @@ function parseClaude(ev, emit, seen = {}, ctx = {}) {
       if (b.type === 'text' && /^Stop hook feedback/.test(b.text || '')) { emit({ kind: 'tool', text: '↩️ 回合檢查擋下，重寫：' + short(String(b.text).replace(/^Stop hook feedback:?\s*/, ''), 160), redo: true }); continue; }
       if (b.type !== 'tool_result') continue;
       const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => x.text || '').join('\n') : '';
+      const sb = seen.subs && seen.subs.get(b.tool_use_id);
+      if (sb) { // 子代理的結果：沒有真的開始就被拒絕（例如超過同時上限）＝refused，成員通常會再開一次
+        emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, text, sub: sb.name });
+        if (!sb.ended && !sb.bg) { sb.ended = true; emit({ kind: 'sub', event: 'end', id: b.tool_use_id, st: !sb.began ? (b.is_error || /^Concurrent subagent limit/.test(text) ? 'refused' : 'ok') : b.is_error ? 'bad' : 'ok', text: b.is_error || !sb.began ? short(text, 300) : '' }); }
+        continue;
+      }
       emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, text });
     }
   } else if (ev.type === 'result') {

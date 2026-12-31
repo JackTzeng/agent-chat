@@ -1,4 +1,5 @@
 'use strict';
+const subagents = require('./subagents');
 const mods = require('./modules');
 // 💚 LINE bot（Messaging API）：把一位成員（例如「助理」）接到 LINE，讓你在手機上用 LINE 跟它對話、收提醒。
 //
@@ -51,7 +52,7 @@ function replyText(segments) {
   const text = segs.filter((s) => s.type === 'text').map((s) => s.text).join('\n\n').split('\n').filter((l) => !/^[\s>*\-•]*(\*\*)?【排程建議】/.test(l)).join('\n').trim();
   const notes = segs.filter((s) => s.type === 'tool' && /^⏰ 排程建議沒有送出/.test(s.text)).map((s) => s.text);
   const errs = segs.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
-  const out = [plain(text), ...notes, ...errs].filter(Boolean).join('\n\n');
+  const out = [plain(text), ...notes, ...errs, subagents.warning(segs)].filter(Boolean).join('\n\n');
   if (out) return out;
   // 沒有任何文字：如果是因為想做的事（執行指令、改檔案）被系統擋下，說清楚，不要只丟一句沒有內容
   const blocked = segs.some((s) => (s.type === 'tool' && /^⛔/.test(s.text)) || (s.type === 'toolres' && s.isError));
@@ -703,7 +704,7 @@ function create(ctx) {
         if (parsed.actions.length && !okTurn) notes.push('⚠️ 這一輪沒有正常結束，清單沒有寫入，請再說一次。');
         if (!parsed.actions.length && okTurn && todoLib.claimsWrite(plain(parsed.text))) notes.push('（提醒：這則回覆沒有產生任何寫入，清單沒有變動，請再說一次。）');
         if (notes.length && ctx.logExchange) ctx.logExchange(e.agent, '', '📋 系統寫入 Google Sheet 的結果：\n' + notes.join('\n'));
-        text = [plain(parsed.text), ...notes, ...segs.filter((x) => x.type === 'error').map((x) => '⚠️ ' + x.text)].filter(Boolean).join('\n\n') || '（沒有回覆內容）';
+        text = [plain(parsed.text), ...notes, ...segs.filter((x) => x.type === 'error').map((x) => '⚠️ ' + x.text), subagents.warning(segs)].filter(Boolean).join('\n\n') || '（沒有回覆內容）';
         opts2 = parsed.options;
       }
       // 這位成員剛提出、還沒核准的排程（例如提醒）：直接在 LINE 問你要不要
