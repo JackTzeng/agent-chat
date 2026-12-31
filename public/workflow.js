@@ -41,14 +41,14 @@ async function openTeamForm(teamId) {
   const members = CFG.agents.filter((m) => !m.standalone && m.team === team.id && m.engine !== 'openai'); // 獨立成員、本地 LLM（只做文字對話）不進工作流程
   const drafters = members.filter((m) => m.engine === 'claude' || m.engine === 'codex');
   const saved = Object.assign({ name: '', notes: '', stages: [] }, wfCopy(team.workflow || {}));
-  if (!saved.stages.some((s) => s.owner)) saved.stages = []; // 新小組帶的空範本＝還沒有流程
+  if (team.workflowBlank) saved.stages = []; // 新小組帶的原始範本、還沒有人動過＝還沒有流程
   const strict = typeof team.approveWritableHandoffs === 'boolean' ? team.approveWritableHandoffs : CFG.approveWritableHandoffs;
   const H = CFG.harness, num = (l, id, v, min, max, help) => `<div class="field"><label>${l}</label><input id="${id}" type="number" min="${min}" max="${max}" value="${v}">${help ? `<span class="help">${help}</span>` : ''}</div>`;
 
   // 草稿暫存在這個分頁（關掉視窗、閒置上鎖都不會不見）；流程在別處改過就不沿用
   const KEY = 'agentchat_flow_' + team.id;
   const fresh = () => ({ rev: team.workflowRev, wf: wfCopy(saved), draft: false, title: '', said: [], hist: [], say: '', who: '', job: '' });
-  let st = fresh(), openId = null, busy = false, err = '';
+  let st = fresh(), openId = null, busy = false, err = '', other = '';
   try {
     const old = JSON.parse(sessionStorage.getItem(KEY) || 'null');
     if (old && old.rev === team.workflowRev) st = Object.assign(fresh(), old);
@@ -110,11 +110,14 @@ async function openTeamForm(teamId) {
       <textarea id="w_text" maxlength="4000" ${busy ? 'disabled' : ''} placeholder="${esc(has ? '例如：最後交出去之前多一次檢查' : '誰先做、交給誰、哪裡要你看過，照平常講話的方式寫就好。\n例如：' + ex)}">${esc(st.say)}</textarea>
       <div class="tb-row">${busy ? '<button class="primary" disabled>⏳ 正在排流程…</button><button id="w_stop">⏹ 停止</button><span class="help">通常不到一分鐘；關掉視窗也會繼續排</span>'
         : `<button class="primary" id="w_go">${has ? '✨ 照這樣改' : '✨ 請 AI 排流程'}</button><span class="help">請 <select id="w_who">${drafters.map((m) => `<option value="${esc(m.id)}" ${m.id === st.who ? 'selected' : ''}>${esc(m.name)}（${esc(m.engine)}）</option>`).join('')}</select> 排，會用一點它的額度</span>`}</div>
+      ${other ? `<div class="wf-err">⏳ 別的分頁正在排這個小組的流程（「${esc(other)}」）。<button id="w_stop2">⏹ 停止那一份</button></div>` : ''}
       ${err ? `<div class="wf-err">⚠️ ${esc(err)}</div>` : ''}</div>`;
     $('w_text').oninput = () => { st.say = $('w_text').value; keep(); };
     if ($('w_who')) $('w_who').onchange = () => { st.who = $('w_who').value; keep(); };
     if ($('w_go')) $('w_go').onclick = ask;
-    if ($('w_stop')) $('w_stop').onclick = async () => { try { await api('/api/flow/' + team.id + '/cancel', { method: 'POST', body: '{}' }); } catch (e) { toast(e.message); } };
+    const stop = async () => { try { await api('/api/flow/' + team.id + '/cancel', { method: 'POST', body: '{}' }); return true; } catch (e) { toast(e.message); } };
+    if ($('w_stop')) $('w_stop').onclick = stop;
+    if ($('w_stop2')) $('w_stop2').onclick = async () => { if (await stop() && here()) { other = ''; err = ''; drawSay(); } };
   }
 
   function drawFlow() {
@@ -179,7 +182,7 @@ async function openTeamForm(teamId) {
       S.push({ id, name: '新階段', owner: '', goal: '', deliverable: '', approval: false, next: [] });
       openId = id; redraw(); $('w_flow').querySelector('.ed').scrollIntoView({ block: 'nearest' });
     };
-    if ($('w_back')) $('w_back').onclick = () => { const h = st.hist.pop(); st.wf = h.wf; st.said = h.said; st.title = h.title; st.draft = h.draft; keep(); draw(); fields(); };
+    if ($('w_back')) $('w_back').onclick = () => { const h = st.hist.pop(); st.wf = { ...h.wf, name: st.wf.name, notes: st.wf.notes }; st.said = h.said; st.title = h.title; st.draft = h.draft; keep(); draw(); fields(); };
     if ($('w_drop')) $('w_drop').onclick = () => { if (!confirm('丟掉這份草稿，回到現在的流程？')) return; forget(); draw(); fields(); };
     if ($('w_prev')) $('w_prev').onclick = async () => {
       let r; try { r = await api('/api/flow/' + team.id + '/previous'); } catch (e) { return toast(e.message); }
@@ -191,6 +194,9 @@ async function openTeamForm(teamId) {
       if (S.length && !confirm('用範本取代目前所有階段？（按「套用」才會生效）')) return;
       const t = WF_TEMPLATE(), find = (re) => (members.find((m) => re.test(m.role || '')) || {}).id || ''; // 依職責自動配對成員
       const pm = find(/PM|經理|規劃/i); [pm, find(/Coder|工程|實作/i), find(/QA|測試|品質/i), pm].forEach((x, i) => (t.stages[i].owner = x));
+      if (S.length) { // 取代現有流程：換成新的 id，舊階段算「被刪除」，套用前會提醒 🔒 🧪 不見了
+        const tag = Date.now().toString(36); for (const x of t.stages) { x.id += '-' + tag; x.next = x.next.map((n) => n + '-' + tag); }
+      }
       st.wf = { ...t, notes: st.wf.notes }; st.title = '範本'; st.draft = true; keep(); draw(); fields();
     };
   }
@@ -210,10 +216,14 @@ async function openTeamForm(teamId) {
   // ---- 請 AI 排：送出後定時問結果；視窗關掉再打開會接著等 ----
   async function ask() {
     const text = st.say.trim(); if (!text) { $('w_text').focus(); return toast('先寫下你想怎麼分工'); }
-    busy = true; err = ''; draw();
+    busy = true; err = ''; other = ''; draw();
     try { const j = await api('/api/flow/' + team.id + '/draft', { method: 'POST', body: JSON.stringify({ agentId: st.who || drafters[0].id, text, said: st.said, workflow: st.wf }) }); st.job = j.id; keep(); }
-    catch (e) { busy = false; err = e.message; if (here()) draw(); return; }
+    catch (e) { busy = false; err = e.message; if (here()) draw(); if (e.status === 409) checkOther(); return; }
     wait();
+  }
+  // 別的分頁（或關掉的分頁）還在排：顯示出來，讓你可以停掉
+  async function checkOther() {
+    try { const j = await api('/api/flow/' + team.id + '/draft'); if (!here() || busy) return; other = j.status === 'running' ? j.text.slice(0, 60) : ''; if (other) { err = ''; drawSay(); } } catch {}
   }
   async function wait() {
     let j;
@@ -224,13 +234,13 @@ async function openTeamForm(teamId) {
     busy = false; st.job = '';
     if (j.status === 'done') {
       st.hist.push({ wf: wfCopy(st.wf), said: st.said.slice(), title: st.title, draft: st.draft }); st.hist = st.hist.slice(-10);
-      st.wf = j.workflow; st.said = [...st.said, j.text]; st.say = ''; st.draft = true; st.title = 'AI 排好的流程'; openId = null; err = '';
+      st.wf = { ...j.workflow, name: st.wf.name, notes: st.wf.notes }; st.said = [...st.said, j.text]; st.say = ''; st.draft = true; st.title = 'AI 排好的流程'; openId = null; err = '';
     } else err = j.status === 'cancelled' ? '已經停止，流程沒有改變' : j.error;
     keep(); draw(); fields();
   }
   if (st.job) busy = true;
   draw(); fields();
-  if (st.job) wait();
+  if (st.job) wait(); else checkOther();
 
   $('t_cancel').onclick = closeModal;
   document.querySelectorAll('[data-tf]').forEach((b) => (b.onclick = () => openTeamForm(b.dataset.tf)));
@@ -242,6 +252,7 @@ async function openTeamForm(teamId) {
   };
   $('t_save').onclick = async () => {
     const changed = !wfSame(st.wf, saved), S = st.wf.stages;
+    if (changed && !S.length && saved.stages.length && !confirm('所有階段都刪掉了，這個小組會沒有流程、不能開始任務。確定嗎？')) return;
     if (changed && S.length) {
       if (!S[0].owner) return toast('第一個階段「' + S[0].name + '」還沒有負責人，任務會開始不了。請按「✏️ 細改」選一位');
       const lost = wfDiff(saved, st.wf).removed.filter((s) => s.approval || (s.checks || []).length);

@@ -2559,7 +2559,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/roles' && req.method === 'GET') return send(res, 200, { roles: loadRoleTemplates(), dir: path.join(DATA_DIR, 'roles') });
     if (p === '/api/config' && req.method === 'GET') {
       return send(res, 200, {
-        agents: CONFIG.agents.map((a) => ({ ...maskAgent(a), caps: caps.of(a) })), teams: CONFIG.teams.map((t) => ({ ...t, sharedWith: sharedWith(t), workflowRev: flowdraftLib.rev(t.workflow) })), workflow: CONFIG.teams[0].workflow, maxRelayHops: maxHops(), urgentCooldownMin: urgentCooldownMs() / 60000, approveWritableHandoffs: CONFIG.approveWritableHandoffs === true,
+        agents: CONFIG.agents.map((a) => ({ ...maskAgent(a), caps: caps.of(a) })), teams: CONFIG.teams.map((t) => ({ ...t, sharedWith: sharedWith(t), workflowRev: flowdraftLib.rev(t.workflow), workflowBlank: taskLib.isUntouched(t.workflow) })), workflow: CONFIG.teams[0].workflow, maxRelayHops: maxHops(), urgentCooldownMin: urgentCooldownMs() / 60000, approveWritableHandoffs: CONFIG.approveWritableHandoffs === true,
         harness: harness.cfg(),
         localLlm: { defaults: localllm.DEFAULTS, hosts: localllm.allowedHosts(), hasKey: !!process.env.LOCAL_LLM_KEY },
         options: { modules: mods.catalog(), engines: ENGINES, efforts: EFFORTS, permissionModes: PERMISSION_MODES, sandboxes: SANDBOXES, agyAccess: AGY_ACCESS },
@@ -2755,7 +2755,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const team = teamById(body.teamId) || CONFIG.teams[0];
       if (body.teamId && team.id !== body.teamId) return send(res, 404, { error: '找不到這個小組' });
-      // 流程先檢查、先備份，都過了才開始改其他設定
+      // 流程先檢查；之後任何一步失敗（備份、存檔）都整個還原
       let nextFlow = null;
       if (body.workflow && typeof body.workflow === 'object') {
         if (body.workflowRev && body.workflowRev !== flowdraftLib.rev(team.workflow)) return send(res, 409, { error: '這個小組的流程剛剛在別的地方改過了。請關掉視窗重新打開，再改一次', code: 'stale' });
@@ -2764,7 +2764,14 @@ const server = http.createServer(async (req, res) => {
         if (clash) return send(res, 409, { error: clash });
         if (flowdraftLib.rev(nextFlow) === flowdraftLib.rev(team.workflow)) nextFlow = null;
       }
-      const undo = { team: { ...team }, hops: CONFIG.maxRelayHops, urgent: CONFIG.urgentCooldownMin, harness: { ...CONFIG.harness } };
+      const undo = { team: { ...team }, agents: teamMembers(team.id).map((a) => [a, a.cwd, a.takeTurns]), hops: CONFIG.maxRelayHops, urgent: CONFIG.urgentCooldownMin, harness: { ...CONFIG.harness } };
+      const putBack = () => { // 還原小組、成員、共用次數
+        for (const k of Object.keys(team)) delete team[k];
+        Object.assign(team, undo.team); CONFIG.maxRelayHops = undo.hops; CONFIG.urgentCooldownMin = undo.urgent; CONFIG.harness = undo.harness;
+        for (const [a, cwd, tt] of undo.agents) { if (cwd === undefined) delete a.cwd; else a.cwd = cwd; if (tt === undefined) delete a.takeTurns; else a.takeTurns = tt; }
+        reloadAgents();
+      };
+      let moved = [];
       if (typeof body.name === 'string' && body.name.trim()) {
         const n = body.name.trim().slice(0, 20);
         if (CONFIG.teams.some((t) => t !== team && t.name === n)) return send(res, 400, { error: '已經有叫「' + n + '」的小組' });
@@ -2773,19 +2780,20 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.icon === 'string' && body.icon.trim()) team.icon = [...body.icon.trim()].slice(0, 2).join('');
       if (typeof body.cwd === 'string') {
         let cwd;
-        try { cwd = cleanTeamCwd(body.cwd); } catch (e) { return send(res, 400, { error: e.message }); }
+        try { cwd = cleanTeamCwd(body.cwd); } catch (e) { putBack(); return send(res, 400, { error: e.message }); }
         const moving = body.moveMembers === true && cwd ? teamMembers(team.id).filter((a) => !sameDir(a.cwd || './workspace', cwd)) : [];
         if (moving.length) {
           const busy = moving.filter((a) => runs.has(a.id)).map((a) => a.name);
-          if (busy.length) return send(res, 409, { error: busy.join('、') + ' 還在工作，先停止再搬資料夾' });
-          if (tasks.activeOf(team.id)) return send(res, 409, { error: '這個小組還有進行中的任務，任務結束後再搬資料夾' });
+          if (busy.length) { putBack(); return send(res, 409, { error: busy.join('、') + ' 還在工作，先停止再搬資料夾' }); }
+          if (tasks.activeOf(team.id)) { putBack(); return send(res, 409, { error: '這個小組還有進行中的任務，任務結束後再搬資料夾' }); }
         }
         if (cwd) team.cwd = cwd; else delete team.cwd;
-        for (const a of moving) { a.cwd = cwd; dropSessions(a.id); }
+        for (const a of moving) a.cwd = cwd;
+        moved = moving; // 舊對話等存檔成功才清
         if (moving.length) reloadAgents();
       }
       if (nextFlow) {
-        try { tasks.backupWorkflow(team.id); } catch (e) { return send(res, 500, { error: '沒辦法備份現在的流程，所以沒有套用：' + e.message }); }
+        try { tasks.backupWorkflow(team.id); } catch (e) { putBack(); return send(res, 500, { error: '沒辦法備份現在的流程，所以沒有套用：' + e.message }); }
         team.workflow = nextFlow;
       }
       const h = Math.round(Number(body.maxRelayHops));
@@ -2806,11 +2814,11 @@ const server = http.createServer(async (req, res) => {
         for (const x of teamMembers(team.id)) { if (body.takeTurns.includes(x.id)) x.takeTurns = true; else delete x.takeTurns; }
         reloadAgents();
       }
-      try { saveConfig(); } catch (e) { // 存檔失敗：小組、流程、共用次數都還原，不能回報成功
-        for (const k of Object.keys(team)) delete team[k];
-        Object.assign(team, undo.team); CONFIG.maxRelayHops = undo.hops; CONFIG.urgentCooldownMin = undo.urgent; CONFIG.harness = undo.harness;
+      try { saveConfig(); } catch (e) { // 存檔失敗：全部還原，不能回報成功
+        putBack();
         return send(res, 500, { error: '存檔失敗，設定沒有改變：' + e.message, code: 'SAVE_FAILED' });
       }
+      for (const a of moved) dropSessions(a.id);
       tasks.writeWorkflowDocs(); harness.docs(); agentsChanged(); pump();
       return send(res, 200, { ok: true });
     }

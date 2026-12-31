@@ -76,6 +76,14 @@ function cleanWorkflow(input, agents) {
   return { name: str(input.name, 40) || '團隊流程', notes: str(input.notes, 4000), stages };
 }
 
+// 新小組帶的原始範本，還沒有人動過（＝畫面上的「還沒有流程」）。使用者自己排、只是還沒指派負責人的流程不算
+function isUntouched(w) {
+  return !!w && !w.notes && Array.isArray(w.stages) && w.stages.length === DEFAULT_STAGES.length && w.stages.every((s, i) => {
+    const d = DEFAULT_STAGES[i];
+    return !s.owner && !(s.checks || []).length && s.id === d.id && s.name === d.name && s.goal === d.goal && s.deliverable === d.deliverable && !!s.approval === d.approval && String(s.next) === String(d.next);
+  });
+}
+
 // ---------- 工作資料夾快照：比對一輪前後實際改了哪些檔案 ----------
 // roots：[{ dir, prefix }]，工作資料夾的 prefix 是空字串，額外資料夾用資料夾名稱當前綴
 function snapshot(roots) {
@@ -824,7 +832,7 @@ exports.create = function create(ctx) {
     for (const { f, at } of mine) {
       try {
         const w = JSON.parse(fs.readFileSync(path.join(HIST, f), 'utf8'));
-        if (!w || !Array.isArray(w.stages) || !w.stages.some((x) => x.owner) || JSON.stringify(w) === now) continue;
+        if (!w || !Array.isArray(w.stages) || !w.stages.length || isUntouched(w) || JSON.stringify(w) === now) continue;
         return { at: at.slice(0, 4) + '/' + at.slice(4, 6) + '/' + at.slice(6, 8) + ' ' + at.slice(9, 11) + ':' + at.slice(11, 13), workflow: cleanWorkflow(w, teamMembers(team.id)) };
       } catch {}
     }
@@ -880,4 +888,5 @@ exports.create = function create(ctx) {
 exports.normalizeWorkflow = normalizeWorkflow;
 exports.cleanCriteria = cleanCriteria;
 exports.cleanWorkflow = cleanWorkflow;
+exports.isUntouched = isUntouched;
 exports.DEFAULT_STAGES = DEFAULT_STAGES;

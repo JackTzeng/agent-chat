@@ -9,14 +9,20 @@ const os = require('os');
 const path = require('path');
 const runresult = require('./runresult');
 
-const MAX_SAY = 4000, MAX_STAGES = 12;
+const MAX_SAY = 4000, MAX_STAGES = 20;
 const str = (v, n) => String(v ?? '').trim().slice(0, n);
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 // 流程的版本：網頁開著的期間被別的分頁改過，就不能直接蓋掉
 const rev = (wf) => crypto.createHash('sha1').update(JSON.stringify(wf || null)).digest('hex').slice(0, 12);
-// 新小組帶的範本（每個階段都沒有負責人）＝還沒有流程
-const isBlank = (wf) => !((wf && wf.stages) || []).some((s) => s.owner);
+// 走不到的階段（lost）、走不到終點的階段（stuck）
+function walk(stages) {
+  const at = new Map(stages.map((s) => [s.id, s])), seen = new Set(stages.length ? [stages[0].id] : []);
+  for (const id of seen) for (const n of at.get(id).next) if (at.has(n)) seen.add(n);
+  const ends = new Set(stages.filter((s) => !s.next.length).map((s) => s.id));
+  for (let grew = true; grew;) { grew = false; for (const s of stages) if (!ends.has(s.id) && s.next.some((n) => ends.has(n))) { ends.add(s.id); grew = true; } }
+  return { lost: stages.filter((s) => !seen.has(s.id)), stuck: stages.filter((s) => !ends.has(s.id)) };
+}
 
 function prompt({ team, members, base, said, text }) {
   const nm = (id) => (members.find((m) => m.id === id) || {}).name || '';
@@ -75,11 +81,13 @@ function build(text, base, members) {
   if (!src.length) throw bad('AI 沒有排出任何階段，請把分工寫得更具體一點');
   if (src.length > MAX_STAGES) throw bad('AI 排了 ' + src.length + ' 個階段，太多了（上限 ' + MAX_STAGES + ' 個）');
   const old = new Map(base.stages.map((s) => [s.id, s])), used = new Set(), byName = new Map();
+  const claimed = new Set(src.map((s) => String(s.id || '')).filter((id) => old.has(id)));
   const stages = src.map((s) => {
     const name = str(s.name, 20);
     if (!name) throw bad('AI 排的流程有階段沒有名稱，請再試一次');
-    if (byName.has(name)) throw bad('AI 排的流程有兩個階段都叫「' + name + '」，請再試一次');
+    if (byName.has(name)) throw bad('排好的流程有兩個階段都叫「' + name + '」。如果現在的流程就有同名的階段，請先按「✏️ 細改」改名，再試一次');
     let id = String(s.id || '');
+    if (!old.has(id)) id = (base.stages.find((x) => x.name === name && !claimed.has(x.id)) || {}).id || ''; // AI 漏填 id：同名的就是原本那個階段（🔒、🧪 才對得回來）
     if (!old.has(id) || used.has(id)) do { id = 's' + crypto.randomBytes(4).toString('hex'); } while (old.has(id) || used.has(id));
     used.add(id); byName.set(name, id);
     const was = old.get(id), who = str(s.owner, 60).replace(/^@/, '');
@@ -96,17 +104,11 @@ function build(text, base, members) {
       if (id !== stages[i].id && !stages[i].next.includes(id)) stages[i].next.push(id);
     }
   });
-  // 每個階段都要走得到，也都要走得完
-  const at = new Map(stages.map((s) => [s.id, s]));
-  const seen = new Set([stages[0].id]);
-  for (const id of seen) for (const n of at.get(id).next) seen.add(n);
-  const lost = stages.filter((s) => !seen.has(s.id));
-  if (lost.length) throw bad('AI 排的流程走不到「' + lost.map((s) => s.name).join('、') + '」，請再試一次');
-  const ends = new Set(stages.filter((s) => !s.next.length).map((s) => s.id));
-  if (!ends.size) throw bad('AI 排的流程沒有最後一個階段，任務不會結束，請再試一次');
-  for (let grew = true; grew;) { grew = false; for (const s of stages) if (!ends.has(s.id) && s.next.some((n) => ends.has(n))) { ends.add(s.id); grew = true; } }
-  const stuck = stages.filter((s) => !ends.has(s.id));
-  if (stuck.length) throw bad('AI 排的流程在「' + stuck.map((s) => s.name).join('、') + '」會一直繞圈，請再試一次');
+  // 每個階段都要走得到，也都要走得完（原本就這樣的階段不擋，不然使用者永遠改不動；畫面會標出來）
+  const now = walk(stages), was = walk(base.stages), names = (l) => l.map((s) => s.name).join('、');
+  const fresh = (key) => now[key].filter((s) => !was[key].some((x) => x.id === s.id));
+  if (fresh('lost').length) throw bad('AI 排的流程走不到「' + names(fresh('lost')) + '」，請再試一次');
+  if (fresh('stuck').length) throw bad(now.stuck.length === stages.length ? 'AI 排的流程沒有最後一個階段，任務不會結束，請再試一次' : 'AI 排的流程在「' + names(fresh('stuck')) + '」會一直繞圈，請再試一次');
   return { name: str(base.name, 40), notes: str(base.notes, 4000), stages };
 }
 
@@ -129,7 +131,6 @@ function create(ctx) {
     if (agent.blocked) throw bad(agent.name + ' 目前暫停使用：' + agent.blocked, 409);
     if (ctx.isPaused(agent)) throw bad('專案暫停中，按「▶ 重啟」後再排流程', 409);
     const b = ctx.cleanWorkflow(base && Array.isArray(base.stages) ? base : { stages: [] }, members);
-    if (isBlank(b)) b.stages = [];
     const job = { id: crypto.randomBytes(6).toString('hex'), teamId: team.id, agentId: agent.id, text, status: 'running', startedAt: Date.now() };
     jobs.set(team.id, job);
     said = (Array.isArray(said) ? said : []).map((x) => str(x, 500)).filter(Boolean).slice(-8);
@@ -204,4 +205,4 @@ function create(ctx) {
   };
 }
 
-module.exports = { create, build, extract, prompt, rev, isBlank };
+module.exports = { create, build, extract, prompt, rev };

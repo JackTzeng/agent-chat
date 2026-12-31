@@ -37,6 +37,19 @@ test('build：格式不對、走不到、不會結束、重複名稱、交給不
   bad(reply([{ name: 'A', next: ['A2'] }]), /沒有這個階段/);
   bad(reply([{ name: 'A', next: [] }, { name: 'A', next: [] }]), /都叫/);
 });
+test('build：AI 漏填 id 時用同名對回（🔒、🧪 不會不見）；原本就走不到的階段不擋、沿用 13 個以上的階段', () => {
+  const w = lib.build(reply([{ id: '', name: '查', owner: '小查', next: ['寫'] }, { name: '寫', owner: '小寫', next: [] }]), BASE, M);
+  assert.equal(w.stages[0].id, 'x'); assert.equal(w.stages[0].approval, true); assert.equal(w.stages[0].checks.length, 1);
+  const many = Array.from({ length: 14 }, (_, i) => ({ id: 'n' + i, name: 'S' + i, owner: 'a', next: i === 12 ? [] : i < 12 ? ['S' + (i + 1)] : [] }));
+  const base = { stages: many.map((s) => ({ ...s, next: s.next.map((n) => 'n' + n.slice(1)) })) };
+  assert.equal(lib.build(reply(many), base, M).stages.length, 14); // S13 原本就走不到
+});
+test('isUntouched：只有沒動過的新小組範本才算還沒有流程', () => {
+  const T = require('../tasks'), blank = T.normalizeWorkflow(null, []);
+  assert.equal(T.isUntouched(blank), true);
+  assert.equal(T.isUntouched({ ...blank, stages: blank.stages.map((s, i) => (i ? s : { ...s, goal: '改過' })) }), false);
+  assert.equal(T.isUntouched({ stages: [{ id: 'a', name: '自己排的', owner: '', next: [] }] }), false);
+});
 test('引擎：只有 Claude／Codex 提供一次性執行，而且是唯讀', () => {
   const e = require('../engines').create({ getBin: (x) => x });
   assert.deepEqual(['claude', 'codex', 'agy', 'openai'].map(e.canOneShot), [true, true, false, false]);
@@ -155,12 +168,13 @@ test('伺服器：排草稿 → 套用 → 備份與復原 → 衝突 → 任務
   // 存檔失敗：回報錯誤，記憶體裡的流程與名稱都還原
   const file = path.join(dir, 'agents.json'), was = await team();
   fs.renameSync(file, file + '.keep'); fs.mkdirSync(path.join(file, 'x'), { recursive: true });
-  const sf = await put({ ...was.workflow, name: '存不進去' }, { name: '新組名' }); assert.equal(sf.code, 'SAVE_FAILED');
+  const sf = await put({ ...was.workflow, name: '存不進去' }, { name: '新組名', takeTurns: ['hikari'], cwd: './workspace/other' }); assert.equal(sf.code, 'SAVE_FAILED');
   assert.equal((await team()).name, was.name); assert.equal((await team()).workflowRev, was.workflowRev);
+  assert.ok(!(await api('/api/config')).agents.find((a) => a.id === 'hikari').takeTurns); assert.equal((await team()).cwd, was.cwd);
   fs.rmSync(file, { recursive: true }); fs.renameSync(file + '.keep', file);
 
   // 備份失敗：不套用
   fs.rmSync(path.join(dir, 'data', 'workflow-history'), { recursive: true }); fs.writeFileSync(path.join(dir, 'data', 'workflow-history'), 'x');
-  const w2 = (await team()).workflow, nb = await put({ ...w2, name: '新名字' });
-  assert.equal(nb.status, 500); assert.match(nb.error, /備份/); assert.equal((await team()).workflow.name, w2.name);
+  const w2 = (await team()).workflow, nb = await put({ ...w2, name: '新名字' }, { name: '新組名' });
+  assert.equal(nb.status, 500); assert.match(nb.error, /備份/); assert.equal((await team()).workflow.name, w2.name); assert.equal((await team()).name, was.name);
 });
