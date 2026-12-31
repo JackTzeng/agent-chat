@@ -15,7 +15,7 @@ function create(ctx = {}) {
   return {
     get,
     ids: () => [...byId.keys()],
-    command: (agent, sid, prompt) => get(agent.engine).command(agent, sid, prompt, ctx),
+    command: (agent, sid, prompt, extra) => get(agent.engine).command(agent, sid, prompt, ctx, extra), // extra：{ subagents }＝這一輪的子代理設定（subagents.js 的 plan）
     // 💬 一次性、唯讀、只回文字；沒有提供 oneShot 的引擎（agy 的唯讀還沒實測、本地 LLM）不能用
     canOneShot: (engine) => { const a = byId.get(engine); return !!(a && a.oneShot); },
     oneShot: (agent) => { const a = get(agent.engine); if (!a.oneShot) throw new Error(a.label + ' 不支援一次性執行'); return a.oneShot(agent, ctx); },

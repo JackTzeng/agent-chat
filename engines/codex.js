@@ -2,7 +2,7 @@
 // 🔌 引擎 Adapter：Codex（v3.60.0 從 server.js 搬出來，行為不變）。權限判斷不在這裡（security／caps／capview）
 const short = (s, n = 120) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-function command(agent, sid, prompt, ctx) {
+function command(agent, sid, prompt, ctx, extra = {}) {
   const { getBin } = ctx;
   const opts = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="' + (agent.sandbox || 'workspace-write') + '"'];
   if (agent.model) opts.push('-m', agent.model);
@@ -10,6 +10,10 @@ function command(agent, sid, prompt, ctx) {
   // 可讀寫的額外資料夾加進沙箱的可寫入清單（唯讀的不加：沙箱本來就允許讀取）
   const rw = (agent.extraDirs || []).filter((d) => d.mode !== 'ro').map((d) => "'" + d.path + "'");
   if (rw.length) opts.push('-c', 'sandbox_workspace_write.writable_roots=[' + rw.join(',') + ']');
+  // 🤖 子代理：這一輪開或關（subagents.js 決定）。Codex 的子代理權限一定和成員一樣，沒有另外的唯讀設定
+  const sub = extra.subagents || {};
+  if (sub.on) { opts.push('-c', 'agents.max_concurrent_threads_per_session=' + sub.max); if (sub.model) opts.push('-c', 'agents.default_subagent_model="' + sub.model + '"'); }
+  else if (sub.disable) opts.push('-c', sub.disable);
   // 提示詞一律用 stdin 傳（"-"），避免 Windows 命令列的引號/換行問題
   const args = sid ? ['exec', 'resume', ...opts, sid, '-'] : ['exec', ...opts, '-'];
   return { cmd: getBin('codex'), args };
@@ -31,6 +35,8 @@ function parseCodex(ev, emit) {
     if (it.type === 'agent_message' && it.text) emit({ kind: 'text', text: it.text });
     else if (it.type === 'file_change') emit({ kind: 'tool', text: '📝 修改：' + short((it.changes || []).map((c) => c.path).join(', ')) });
     else if (it.type === 'mcp_tool_call') emit({ kind: 'tool', text: '🔌 ' + it.server + '.' + it.tool });
+    else if (it.type === 'collab_tool_call' && it.tool === 'spawn_agent') emit(it.status === 'failed' || !(it.receiver_thread_ids || []).length ? { kind: 'sub', event: 'end', bare: true, st: 'refused' } : { kind: 'sub', event: 'start', bare: true });
+    else if (it.type === 'sub_agent_activity' && it.kind === 'completed') emit({ kind: 'sub', event: 'end', bare: true, st: 'ok' }); // 沒有編號，只知道多一個完成
     else if (it.type === 'web_search') emit({ kind: 'tool', text: '🌐 搜尋網路：' + short(it.query) });
     else if (it.type === 'command_execution') {
       emit({ kind: 'toolres', call: { name: 'command', input: { command: it.command } }, exitCode: it.exit_code, isError: !!it.exit_code, text: it.aggregated_output || '' });

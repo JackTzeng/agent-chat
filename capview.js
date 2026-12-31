@@ -12,7 +12,7 @@ function actionPolicy(agent, h = {}) {
   const a = agent || {};
   if (a.engine === 'openai') { // 🖥 本地 LLM：小模型寫不好固定格式，亂寫的動作行不能被系統當真，所以一種都不收
     const no = { web: false, group: false };
-    return { todo: no, schedule: no, skill: no, lessons: no, mdProposal: no, handoff: no, urgent: no, tool: no };
+    return { todo: no, schedule: no, skill: no, lessons: no, mdProposal: no, handoff: no, urgent: no, tool: no, subagents: no };
   }
   return {
     todo: { web: !!h.todoKeeper, group: !!h.todoKeeper },
@@ -23,6 +23,7 @@ function actionPolicy(agent, h = {}) {
     handoff: { web: (h.handoffTargets || []).length > 0, group: false },
     urgent: { web: !!h.canUrgent, group: false },
     tool: { web: !!h.hasTools, group: false }, // 🧩 群組裡不能叫電腦跑工具
+    subagents: { web: mods.has(a, 'subagents') && ['claude', 'codex'].includes(a.engine), group: false }, // 🤖 群組裡一律不開子代理（一句話就能用掉很多額度）
   };
 }
 const allowAction = (agent, key, opts, h) => { const p = actionPolicy(agent, h)[key]; return !!p && (isGroupTurn(opts) ? p.group : p.web); };
@@ -42,6 +43,9 @@ function turnRules(agent, opts = {}, h = {}) {
   };
 }
 
+// 🤖 這一輪的子代理：'on'＝開（有模組）、'off'＝關（群組）、''＝沒加模組，照 CLI 原樣
+const subagentsFor = (agent, opts) => (allowAction(agent, 'subagents', opts) ? 'on' : isGroupTurn(opts) ? 'off' : '');
+
 const ACTIONS = [
   { key: 'todo', label: '【待辦】新增／更新／撤銷、【選項】', what: '系統檢查權限後寫進 Google Sheet', told: 'persona' },
   { key: 'schedule', label: '【排程建議】', what: '變成排程提案，你核准才生效', told: 'policy' },
@@ -50,6 +54,7 @@ const ACTIONS = [
   { key: 'mdProposal', label: '【修改設定檔】', what: '變成修改提案，你核准才寫入', told: 'policy' },
   { key: 'handoff', label: '@同事 交接', what: '系統把回覆轉給同事', told: 'policy' },
   { key: 'urgent', label: '【緊急】插話', what: '中斷正在工作的同事', told: 'policy' },
+  { key: 'subagents', label: '🤖 子代理', what: '自己開臨時幫手分頭做，做完由它彙整', told: 'policy' },
   { key: 'tool', label: '【工具】名稱｜參數=值', what: '申請執行本機工具：你核准後背景跑，跑完通知它', told: 'policy' },
 ];
 const where = (p) => (p.web && p.group ? '所有對話' : p.web ? '網頁、Telegram、管理者 LINE 一對一' : p.group ? '只有 LINE 群組' : '');
@@ -110,4 +115,4 @@ function build(agent, h = {}) {
   return { id: a.id, name: a.name, kind: a.standalone ? '獨立成員' : '小組成員', data, actions, tools, cli, channels, warnings };
 }
 
-module.exports = { build, actionPolicy, allowAction, isGroupTurn, turnRules, ACTIONS };
+module.exports = { subagentsFor, build, actionPolicy, allowAction, isGroupTurn, turnRules, ACTIONS };

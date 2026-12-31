@@ -7,6 +7,7 @@
 <script src="/vendor/marked.js"></script>
 <script src="/vendor/purify.js"></script>
 <script src="/office.js"></script>
+<script src="/subagents.js"></script>
 <script src="/workflow.js"></script>
 <link rel="stylesheet" href="/workflow.css">
 <style>
@@ -792,7 +793,7 @@ function addBotRow(segments, meta, live, agentId, ts) {
   const col = document.createElement('div'); col.className = 'col';
   if (current === ALL) { const w = document.createElement('div'); w.className = 'who'; w.textContent = a.name; col.appendChild(w); }
   const b = document.createElement('div'); b.className = 'bubble';
-  for (const s of segments || []) b.appendChild(renderSegment(s, agentId));
+  for (const s of segments || []) s.type === 'sub' ? Subagents.place(b, s) : b.appendChild(renderSegment(s, agentId));
   if (live) { const t = document.createElement('div'); t.className = 'thinking'; t.textContent = a.name + ' 工作中…'; b.appendChild(t); }
   const metaText = [fmtTime(ts), meta].filter(Boolean).join(' · ');
   if (metaText) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = metaText; b.appendChild(m); }
@@ -803,6 +804,7 @@ function addBotRow(segments, meta, live, agentId, ts) {
 function liveAppend(agentId, seg) {
   let b = liveBubbles.get(agentId);
   if (!b) b = addBotRow([], '', true, agentId);
+  if (seg.type === 'sub') return Subagents.place(b, seg, b.querySelector('.thinking')); // 🤖 子代理：收成一組
   if (seg.type === 'text' || seg.type === 'error') { const p = b.querySelector('.seg-partial'); if (p) p.remove(); } // 完整的回覆到了，換掉串流中的文字
   b.insertBefore(renderSegment(seg, agentId), b.querySelector('.thinking'));
 }
@@ -817,7 +819,7 @@ function livePartial(agentId, text) {
 function liveFinish(agentId, meta) {
   const b = liveBubbles.get(agentId); if (!b) return;
   const t = b.querySelector('.thinking'); if (t) t.remove();
-  if (!b.querySelector('.seg-text, .seg-error, .seg-tool')) {
+  if (!b.querySelector('.seg-text, .seg-error, .seg-tool, .subbox')) {
     const d = document.createElement('div'); d.className = 'seg-tool'; d.textContent = '（沒有回覆內容）'; b.appendChild(d);
   }
   const m = document.createElement('div'); m.className = 'meta'; m.textContent = [fmtTime(Date.now()), meta].filter(Boolean).join(' · '); b.appendChild(m);
@@ -997,8 +999,9 @@ input.addEventListener('input', autoGrow);
 // 順序與各 CLI 官方的模型選單一致；清單外的模型可以選「自訂…」自己輸入
 const MODELS = {
   claude: [
-    ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5'],
-    ['claude-fable-5-2', 'Fable 5.2（需方案支援）'],
+    ['claude-opus-5-6', 'Opus 5.6（需 Claude Code 2.1.354 以上）'], ['claude-sonnet-5-6', 'Sonnet 5.6（需 Claude Code 2.1.354 以上）'],
+    ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-2', 'Fable 5.2（需方案支援）'],
+    ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'],
   ],
   // Antigravity：實際可用的模型請在 PowerShell 輸入 agy models 查看；要和 Claude／Codex 交叉檢查，請選 gemini 開頭的
   agy: [
@@ -1006,13 +1009,12 @@ const MODELS = {
     ['gemini-4-argon-high', 'Gemini 4 Argon（high，需方案支援）'], ['gemini-4-argon-medium', 'Gemini 4 Argon（medium，需方案支援）'],
   ],
   codex: [
-    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'],
-    ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-6.1-terra', 'GPT-6.1 Terra'],
-    ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna'],
-    ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
+    ['gpt-6.3-astra', 'GPT-6.3 Astra（旗艦，需 Codex 0.177.3 以上）'], ['gpt-6.2-sol', 'GPT-6.2 Sol（日常）'], ['gpt-6.2-astra', 'GPT-6.2 Astra'],
+    ['gpt-6.1-terra', 'GPT-6.1 Terra'], ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'],
+    ['gpt-6-sol', 'GPT-6 Sol'], ['gpt-6-luna', 'GPT-6 Luna（最省）'], ['gpt-5.6-luna', 'GPT-5.6 Luna'],
   ],
 };
-const DEFAULT_MODEL = { claude: 'claude-opus-5-5', codex: 'gpt-6.2-sol', agy: 'gemini-3.8-flash-high', openai: '' };
+const DEFAULT_MODEL = { claude: 'claude-opus-5-6', codex: 'gpt-6.2-sol', agy: 'gemini-3.8-flash-high', openai: '' };
 MODELS.openai = []; // 🖥 本地 LLM：按「測試連線」後從伺服器的 /v1/models 帶入（llama-server 不檢查名稱，留「預設」也可以）
 const ENGINE_LABEL = { claude: 'Claude Code', codex: 'Codex', agy: 'Google Antigravity（agy）', openai: '🖥 本地 LLM（OpenAI 相容）' };
 const AGY_LABEL = {
@@ -1059,7 +1061,7 @@ const LOCAL_MODULES = [
     desc: '只有這位成員看得到；不能覆蓋 PATH、金鑰之類的系統或敏感變數（也確保不會改走付費 API）。' },
 ];
 function memberModules() {
-  const srv = ((CFG && CFG.options && CFG.options.modules) || []).map((m) => ({ k: m.key, icon: m.icon, name: m.name, desc: m.desc, bot: m.bot, standalone: m.standalone, server: true,
+  const srv = ((CFG && CFG.options && CFG.options.modules) || []).map((m) => ({ k: m.key, icon: m.icon, name: m.name, desc: m.desc, bot: m.bot, standalone: m.standalone, engines: m.engines, server: true,
     input: 'f_mod_' + m.key, on: (a) => (a.modules || []).includes(m.key) }));
   return [...LOCAL_MODULES.filter((m) => m.first), ...srv.filter((m) => !m.bot), ...LOCAL_MODULES.filter((m) => !m.first), ...srv.filter((m) => m.bot)];
 }
@@ -1276,6 +1278,7 @@ async function openAgentForm(id, teamId) {
             <div class="sk-row nollm"><button type="button" id="f_tool_add">＋ 新增工具</button><span class="help">讓它申請執行本機工具（例如影片轉逐字稿），你核准後在背景跑、跑完通知它；適合一輪對話等不了的長時間工作。</span></div>
         </div>
         <div id="f_modbody_pfile"><input id="f_pfile" value="${esc(a.personaFile || '')}" placeholder="相對於工作資料夾，例如 ledger/agent/記帳員.md"><span class="help llm-only" style="display:none">🖥 本地 LLM 沒有工作資料夾：請填完整路徑，例如 C:\\Users\\你\\bahamut\\角色\\艾琳.md（資料夾要在允許清單裡）。檔案太長會擠掉對話，建議 2,000 字以內。</span></div>
+        <div id="f_modbody_subagents">${Subagents.formHtml(a.subagents)}</div>
         <div id="f_modbody_env"><textarea id="f_env" rows="2" placeholder="名稱=值，一行一個，例如：LEDGER_SHEET_ID=1hPF…">${esc(Object.entries(a.env || {}).map(([k, v]) => k + '=' + v).join('\n'))}</textarea></div>
         <div style="display:none">${MODULES.map((m) => `<input type="checkbox" id="${m.input}" ${m.on(a) ? 'checked' : ''}>`).join('')}</div>
         <div class="sk-row" style="margin-top:6px"><select id="f_mod_pick"></select><span class="help">專用模組（例如部門助理的「待辦清單」）不在這個選單，由職務範本或成員的 .md 設定檔開啟。</span></div>
@@ -1386,7 +1389,7 @@ async function openAgentForm(id, teamId) {
     el.textContent = '⚠️ write 等級會真的執行指令，能不能限制在工作資料夾內還沒確認。' +
       (inside ? '目前的工作資料夾在 Agent Chat 程式資料夾裡面，它可能動到 Agent Chat 本身；建議把工作資料夾改到 Agent Chat 外面，或先用 read。' : '');
   }
-  $('f_perm').onchange = syncPermNote;
+  $('f_perm').onchange = () => { syncPermNote(); Subagents.syncForm(engineSel.value, $('f_perm').value, MODELS.codex); };
   $('f_cwd').addEventListener('input', syncPermNote);
   syncEngine(false);
   const syncKind = () => {
@@ -1398,11 +1401,12 @@ async function openAgentForm(id, teamId) {
     document.querySelectorAll('.claude-only').forEach((x) => (x.style.display = cl && !sa ? '' : 'none'));
   };
   // 🧩 模組：只顯示已加入的；「加入模組」選單只列通用、適用這位成員的
-  const modOk = (m) => engineSel.value === 'openai' ? ['data', 'pfile', 'fresh'].includes(m.k) : !m.standalone || $('f_standalone').checked; // 🖥 本地 LLM：只開放系統先準備好資料的模組
+  const modOk = (m) => engineSel.value === 'openai' ? ['data', 'pfile', 'fresh'].includes(m.k) : (!m.engines || m.engines.includes(engineSel.value)) && (!m.standalone || $('f_standalone').checked); // 🖥 本地 LLM：只開放系統先準備好資料的模組
   document.querySelectorAll('[id^="f_modbody_"]').forEach((b) => { const card = document.querySelector('.modcard[data-mod="' + b.id.slice(10) + '"]'); if (card) card.appendChild(b); else b.remove(); });
   const LLM_FRESH = { llmName: '每則訊息開新對話', llmDesc: '只帶最近 3 輪（6 則）對話，不會越聊越長；適合一問一答的角色。' };
   const mName = (m) => { const x = m.k === 'fresh' ? LLM_FRESH : m; return engineSel.value === 'openai' && x.llmName ? x.llmName : m.name; };
   function renderMods() {
+    Subagents.syncForm(engineSel.value, $('f_perm').value, MODELS.codex);
     let n = 0;
     MODULES.forEach((m) => { const card = document.querySelector('.modcard[data-mod="' + m.k + '"]'), x = m.k === 'fresh' ? LLM_FRESH : m, llm = engineSel.value === 'openai' && x.llmName;
       card.querySelector('.modname').textContent = m.icon + ' ' + (llm ? x.llmName : m.name); card.querySelector('.moddesc').innerHTML = llm ? x.llmDesc : m.desc; });
@@ -1532,7 +1536,7 @@ async function openAgentForm(id, teamId) {
       canHandoffTo: $('f_unres').checked ? null : [...document.querySelectorAll('#f_handoff input:checked')].map((x) => x.value),
       extraDirs: dirs.filter((d) => d.path),
       rtk: engineSel.value === 'claude' && !$('f_standalone').checked && $('f_rtk').checked,
-      modules: MODULES.filter((m) => m.server && $(m.input).checked && (!m.standalone || $('f_standalone').checked)).map((m) => m.k),
+      modules: MODULES.filter((m) => m.server && $(m.input).checked && (!m.standalone || $('f_standalone').checked)).map((m) => m.k), subagents: Subagents.readForm(),
       afterTurn: { command: $('f_mod_after').checked && $('f_standalone').checked ? $('f_at_cmd').value : '', args: $('f_at_args').value, ifChanged: $('f_at_if').value, timeoutSec: $('f_at_to').value, pin: $('f_at_pin').value },
       maintains: $('f_mod_maint').checked ? [...document.querySelectorAll('#f_maint input:checked')].map((x) => x.value) : [],
       takeTurns: $('f_turns').checked && !$('f_standalone').checked, canInterrupt: $('f_urgent').checked && !$('f_standalone').checked, team: $('f_team').value,

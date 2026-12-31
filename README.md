@@ -97,8 +97,8 @@ AGENT_ALLOWED_ROOTS=C:\EM_reports_copy
 
 | engine | model 範例 | effort 可用值 |
 |---|---|---|
-| claude | `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-fable-5-2`，或簡寫 `opus`、`sonnet` | `low`、`medium`、`high`、`xhigh`、`max` |
-| codex | `gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna` | `low`、`medium`、`high`、`xhigh`、`max` |
+| claude | `claude-opus-5-6`、`claude-sonnet-5-6`（這兩個需 Claude Code 2.1.354 以上）、`claude-haiku-5-5`、`claude-fable-5-2`、`claude-opus-5-5`、`claude-sonnet-5-5`，或簡寫 `opus`、`sonnet` | `low`、`medium`、`high`、`xhigh`、`max` |
+| codex | `gpt-6.3-astra`（需 Codex 0.177.3 以上）、`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-luna` | `low`、`medium`、`high`、`xhigh`、`max` |
 
 | agy | `gemini-3.8-flash-high`（免費方案可用）、`gemini-3.8-flash-medium` 等；`gemini-4-argon-*` 需方案支援（以 `agy models` 為準；模型代號已包含強度，也可再用 `effort`） | `low`、`medium`、`high`、`xhigh`、`max`（依模型） |
 
@@ -717,6 +717,19 @@ Skill 是給成員的「工作說明書＋工具包」（例如設計審美、PD
 - 移除會搬到 Agent Chat 的 `data/skills-trash`，可以找回
 - 目前只支援 Claude 成員；Codex、agy 的 Skill 只顯示
 
+## 🤖 子代理模組（Claude Code／Codex）
+讓成員在工作可以拆開時，自己開幾個臨時幫手同時做，做完由它彙整。子代理只活在那一輪，不會出現在成員清單；**每個子代理都會多用額度**。
+
+1. 成員設定 →「＋ 加入模組」→「🤖 子代理」，選最多同時幾個、用哪個模型
+2. Claude 可以選「只查資料」（只能讀檔、搜尋、查網頁）或「也可以動手」（權限和成員一樣）；Codex 的子代理權限一定和成員一樣
+3. 直接請它做事，例如「分別檢查登入功能的安全、效能和測試，再彙整」
+
+- 需要 Claude Code 2.1.281 以上、Codex 0.180.0 以上（「🧰 CLI 狀態」看得到版本）
+- 有子代理沒做完時會標 ⚠️；在任務中會先停下來等您確認（回覆「照這個結果繼續」＝接受目前的結果）
+- 「只查資料」與 LINE 群組會一併擋住會自己開子代理的 Skill（SKILL.md 開頭寫 `context: fork`）
+- LINE 群組的對話一律不開子代理
+- Claude Code 的 agent teams（子代理互相對話）只能在互動模式用，這裡不支援
+
 ## 🧩 工具模組（讓成員申請跑本機的長時間工具）
 有些工作一輪對話等不了，例如把一支兩小時的影片轉成逐字稿再產生報告。你可以把電腦上已經裝好的工具（例如一個 Python 專案）定義成「工具」，交給某位成員申請使用：
 
@@ -789,6 +802,7 @@ localsettings.js 讀取你的 local-settings.txt
 proctree.js      關子程式時連整串一起關（避免殘留的 CLI 佔記憶體）
 agy.js           Google Antigravity（agy）：參數、權限對應、stream-json 解析
 timers.js        ⏰ 排程（data/timers.json、data/timer-runs.jsonl）
+subagents.js     🤖 子代理模組：啟動參數、事件整理、沒做完的提醒
 tools.js         🧩 工具模組：成員申請本機長時間工具、核准後背景執行、跑完交回成員
 outbox.js        📮 通知補送：LINE／Telegram 暫時送不出去的訊息存起來、依序重送
 local-settings.example.txt  個人設定範本（複製成 local-settings.txt，不會進 git）
