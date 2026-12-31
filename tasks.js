@@ -449,7 +449,9 @@ exports.create = function create(ctx) {
     if (held || (res.subs && res.subs.bad)) {
       if (!isMember(task) && ctx.harness && text) ctx.harness.collect(agent, text, task.id);
       const why = res.subs && res.subs.bad ? agent.name + ' 有 ' + res.subs.bad + ' 個子代理沒做完，結論可能不完整' : task.subHold.why;
-      task.subHold = { agent: agent.id, stageId: opts.stageId || null, text: held && !text ? task.subHold.text : text, why };
+      const mark = (x) => DONE_MARK.test(x || '') || !!parseHandoff(x || '');
+      const keep = held && (!text || (mark(task.subHold.text) && !mark(text))); // 新的一輪沒有完成／交接標記：留著原本那份
+      task.subHold = { agent: agent.id, stageId: opts.stageId || null, text: keep ? task.subHold.text : text, why };
       task.status = 'waiting_user'; task.waitingFor = agent.id; block(task, 'subagent', why);
       log(task, { type: 'wait', agent: agent.id, text: why });
       return changed(task, 'waiting_user', '🤖 ' + why + '，任務先停下來等你確認。\n可以接受就回覆「' + ACCEPT_TEXT + '」（會直接用這份結果往下走）；要補查就直接說要補哪一部分。\n\n' + short(text, 600));

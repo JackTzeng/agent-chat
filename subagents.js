@@ -10,6 +10,7 @@ const path = require('path');
 
 const DEFAULTS = { max: 3, model: '', acts: false };
 const HELPER = 'helper'; // 傳給 Claude 的子代理名稱
+const HIDDEN = ['fork']; // CLI 內建、關掉內建子代理也還在、又不列在名單裡的（實測 2.1.358）
 const READ_TOOLS = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'];
 const ENGINES = ['claude', 'codex'];
 const MIN = { claude: [2, 1, 281], codex: [0, 180, 0] }; // claude：--agents 收檔案路徑；codex：會回報子代理完成（0.177.3 實測不會）
@@ -105,7 +106,7 @@ function plan(agent, allowed, ctx) {
     prompt: '你是臨時幫手，只做交給你的這一件事。用繁體中文回報結論與根據（檔案:行號）；沒做到、不確定的地方要明說。' + (acts ? '只改交給你的檔案。' : ''),
     ...(acts ? {} : { tools }), ...(s.model ? { model: s.model } : {}) };
   return { on: true, max: s.max, model: s.model, acts, guard: acts ? '' : HELPER, foreign: other.agents, deny: ['Workflow'], addTool: own && !own.includes('Agent') ? 'Agent' : '',
-    settingsFile: rules([...other.agents.map((n) => 'Agent(' + n + ')'), ...skillRules(other.skills)]),
+    settingsFile: rules([...[...(acts ? [] : HIDDEN), ...other.agents].map((n) => 'Agent(' + n + ')'), ...skillRules(other.skills)]),
     agentsFile: ctx.writeFile(agent, 'agents', { [HELPER]: def }),
     env: { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', // 等子代理做完再結束（背景的最多只等 10 分鐘就丟掉）
       CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(s.max), CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } };

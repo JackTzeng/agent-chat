@@ -39,7 +39,7 @@ test('Claude：只查資料＝唯讀工具、內建與其他子代理都擋掉�
   const r = E.command(a, 'sid', '', { subagents: p }), s = r.args.join(' ');
   assert.match(s, /--tools Bash,Read,Agent /); assert.ok(r.args.includes('/data/sub agents/x.agents.json'), '傳檔案路徑，不傳 JSON');
   assert.match(s, /--disallowedTools Bash\(rm \*\) Workflow --agents .* --settings /);
-  assert.deepEqual(ctx.settings.permissions.deny, ['Agent(writer)', 'Agent(fix/er)', 'Agent(later)', 'Skill(forky)'], '規則放設定檔：不怕特殊名稱與命令列長度');
+  assert.deepEqual(ctx.settings.permissions.deny, ['Agent(fork)', 'Agent(writer)', 'Agent(fix/er)', 'Agent(later)', 'Skill(forky)'], '規則放設定檔：不怕特殊名稱與命令列長度');
   assert.match(S.plan(a, 'on', ctx({ scan: () => ({ agents: ['a(b)'], skills: [] }) })).reason, /沒辦法保證/, '寫不進規則的就整個關掉');
   assert.equal(r.env, p.env);
   assert.doesNotMatch(s, /dangerously|bypass/);
@@ -193,7 +193,7 @@ test('整合：存設定 → 帶參數啟動 → 沒做完時任務停下來 →
   assert.equal(task.status, 'waiting_user', '有子代理沒做完：不進驗收'); assert.equal(task.blocked.kind, 'subagent');
   const r0 = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[0]);
   const r00 = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[1]);
-  assert.deepEqual(r0.deny, []); assert.deepEqual(r00.deny, ['Agent(sneaky)'], '啟動後才發現的：還沒開始做事就停掉，擋住後重來');
+  assert.deepEqual(r0.deny, ['Agent(fork)']); assert.deepEqual(r00.deny, ['Agent(fork)', 'Agent(sneaky)'], '啟動後才發現的：還沒開始做事就停掉，擋住後重來');
   assert.equal(r0.bg, '1'); assert.equal(r0.hint, true); assert.equal(r0.def.helper.model, 'haiku'); assert.deepEqual(r0.def.helper.tools, S.READ_TOOLS);
   const h = (await api('/api/history/solo')).history.at(-1).segments;
   assert.ok(!h.some((s) => /不該出現/.test(s.text || '')) && h.some((s) => /1 個子代理沒做完/.test(s.text || '')));
@@ -217,4 +217,22 @@ test('整合：存設定 → 帶參數啟動 → 沒做完時任務停下來 →
   await api('/api/chat/solo', 'POST', { text: '再來' });
   await until(async () => runs() === n0 + 2, '下一輪');
   assert.ok(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1)).deny.includes('Skill(forky)'));
+});
+
+test('任務停在「子代理沒做完」時：工具完成的那一輪不會自己往下走；使用者接受才用保留的結果', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sub-task-')), sent = [];
+  const m = { id: 'm', name: '阿明', cwd: dir, standalone: true, engine: 'claude' };
+  const T = require('../tasks').create({ DATA_DIR: dir, AGENTS: [m], CONFIG: {}, teams: () => [{ id: 'x', name: 'x', workflow: { name: '', stages: [] } }], teamById: () => null, agentById: (id) => (id === 'm' ? m : null),
+    broadcast() {}, hooks: { emit() {} }, dispatch: (a, text, o) => sent.push([text, o]), cancelTask() {} });
+  const t = T.start('做事', 'web', null, { memberId: 'm' }), n = sent.length;
+  const turn = (text, opts, ...subs) => T.onTurnDone(m, { outcome: 'ok', segments: [...subs, { type: 'text', text }] }, { taskId: t.id, ...opts }, null);
+  turn('【任務完成】第一版', {}, { type: 'sub', event: 'start', id: 'a', name: 'A' }, { type: 'sub', event: 'end', id: 'a', st: 'bad' });
+  const cur = () => t; // start 回傳的就是任務本身
+  assert.equal(cur().status, 'waiting_user');
+  turn('【任務完成】第二版', { system: true, via: 'tool' });
+  assert.equal(cur().status, 'waiting_user', '系統通知觸發的那一輪不能代替使用者確認'); assert.equal(cur().blocked.kind, 'subagent');
+  turn('已整理好', { system: true, via: 'tool' });
+  T.reply(t.id, '照這個結果繼續。', 'web');
+  assert.equal(cur().status, 'awaiting_approval'); assert.match(cur().pending.content, /第二版/); assert.equal(sent.length, n, '不再叫成員重跑');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
