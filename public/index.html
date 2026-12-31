@@ -7,6 +7,8 @@
 <script src="/vendor/marked.js"></script>
 <script src="/vendor/purify.js"></script>
 <script src="/office.js"></script>
+<script src="/workflow.js"></script>
+<link rel="stylesheet" href="/workflow.css">
 <style>
   :root {
     --bg: #f6f4ef; --panel: #fffdf9; --line: #e6e1d6; --text: #2b2924; --muted: #8a857a;
@@ -234,16 +236,6 @@
   .changes { font: 12.5px/1.5 ui-monospace, Consolas, monospace; color: var(--tool); white-space: pre-wrap; }
   .tagline { font-size: 11px; color: var(--accent); margin-right: 4px; }
   /* 流程編輯器 */
-  .stage { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: var(--bg); }
-  .stage-head { display: grid; grid-template-columns: 28px 1fr 1fr auto; gap: 8px; align-items: center; }
-  .stage-head .num { font-weight: 700; color: var(--accent); text-align: center; }
-  .stage .field { margin-top: 8px; }
-  .stage .field input, .stage .field select, .stage .field textarea, .stage-head input, .stage-head select { background: var(--panel); }
-  .stage-head input, .stage-head select { font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 6px 9px; min-width: 0; }
-  .stage .field textarea { min-height: 54px; }
-  .stage .mini { display: flex; gap: 4px; } .stage .mini button { padding: 3px 8px; font-size: 13px; }
-  .flow-preview { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-size: 13px; padding: 8px 10px; background: var(--bg); border-radius: 10px; border: 1px solid var(--line); }
-  .flow-preview .back { color: var(--muted); font-size: 12px; width: 100%; }
   .modal.wide { width: min(820px, 100%); }
   .tlist { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
   .hn-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }
@@ -416,7 +408,7 @@ const ALL = '__all';
 const OFFICE = '__office';
 let officeMode = false;
 try { officeMode = localStorage.getItem('agentchat_office') === '1'; } catch {}
-const UI_VERSION = '3.60.1'; // 要和 server.js 的 VERSION 一致
+const UI_VERSION = '3.63.0'; // 要和 server.js 的 VERSION 一致
 let agents = [];
 let current = null;
 const unread = new Set();
@@ -1585,16 +1577,7 @@ async function openAgentForm(id, teamId) {
   setTimeout(() => $(editing ? 'f_persona' : 'f_name').focus(), 50);
 }
 
-// ---- 團隊設定：工作流程編輯器 ----
-const FLOW_TEMPLATE = () => ({
-  name: 'PM → Coder → QA 標準流程', notes: '',
-  stages: [
-    { id: 'plan', name: '規劃', owner: '', approval: true, next: ['build'], goal: '釐清使用者的目標（不清楚就先問使用者）、訂出可驗證的驗收標準，把計畫寫進 PLAN.md。你不寫程式碼。', deliverable: 'PLAN.md：目標、任務清單、驗收標準' },
-    { id: 'build', name: '實作', owner: '', approval: false, next: ['test'], goal: '依照 PLAN.md 實作。完成後說明做了什麼、怎麼執行、要測什麼。', deliverable: '可以執行的成果與執行方式' },
-    { id: 'test', name: '測試', owner: '', approval: false, next: ['accept', 'build'], goal: '依照 PLAN.md 的驗收標準實際執行與測試，不要只讀程式碼。不通過就退回「實作」並列出重現步驟、預期與實際結果；通過就交給「驗收」。你不修改程式碼。', deliverable: '測試報告：測了哪些項目、結果、證據' },
-    { id: 'accept', name: '驗收', owner: '', approval: false, next: [], goal: '對照 PLAN.md 的驗收標準確認成果，向使用者總結：完成了什麼、怎麼使用、還有什麼限制。', deliverable: '給使用者的總結' },
-  ],
-});
+// ---- 小組（工作流程視窗 openTeamForm 在 /workflow.js）----
 function openNewTeam() {
   openModal(`<h2>＋ 新增小組</h2>
     <p class="lead">每個小組有自己的成員、工作流程和辦公室；不同小組的任務可以同時進行。建立後再把成員加進來（新增成員，或在成員設定換小組），然後設定流程。</p>
@@ -1622,158 +1605,6 @@ function openNewTeam() {
   };
   setTimeout(() => $('nt_name').focus(), 50);
 }
-async function openTeamForm(teamId) {
-  try { CFG = await api('/api/config'); } catch (e) { toast(e.message); return; }
-  const want = typeof teamId === 'string' ? teamId : TEAM_SEL;
-  const team = (CFG.teams || []).find((x) => x.id === want) || (CFG.teams || [])[0];
-  const wf = JSON.parse(JSON.stringify((team && team.workflow) || CFG.workflow || { name: '', notes: '', stages: [] }));
-  const members = CFG.agents.filter((m) => !m.standalone && m.team === team.id && m.engine !== 'openai'); // 只有這個小組的成員；獨立成員、本地 LLM（只做文字對話）不進工作流程
-  const sName = (id) => (wf.stages.find((x) => x.id === id) || {}).name || '?';
-  const strict = typeof team.approveWritableHandoffs === 'boolean' ? team.approveWritableHandoffs : CFG.approveWritableHandoffs;
-  openModal(`
-    <h2>⚙️ ${esc((team.icon || '') + ' ' + team.name)}：工作流程</h2>
-    <p class="lead">定義這個小組怎麼合作：每個階段由誰負責、要做什麼、做完交給誰、哪裡需要你核准。開始任務時，系統會依照這份流程推動交接，每一輪都會告訴成員目前的階段與規則。儲存後也會寫成小組工作資料夾裡的 WORKFLOW.md。</p>
-    ${(CFG.teams || []).length > 1 ? `<div class="team-tabs">${CFG.teams.map((x) => `<button data-tf="${esc(x.id)}" class="${x.id === team.id ? 'on' : ''}">${esc((x.icon || '🏢') + ' ' + x.name)}</button>`).join('')}</div>` : ''}
-    <div class="fgrid">
-      <div class="field"><label>小組名稱</label><input id="tm_name" value="${esc(team.name)}" maxlength="20"></div>
-      <div class="field"><label>小組圖示</label><input id="tm_icon" value="${esc(team.icon || '')}" maxlength="4"></div>
-      <div class="field full"><label>📁 小組工作資料夾</label><input id="tm_cwd" value="${esc(team.cwd || '')}" placeholder="例如 ./workspace/em（空白 = 成員各自設定）">
-        <span class="help">新加入這個小組的成員預設用這個資料夾。</span>
-        ${members.length ? `<label class="opt"><input type="checkbox" id="tm_move"> 把組內成員的工作資料夾也改成這裡（原本資料夾裡的檔案不會搬過去，成員會開新的對話）</label>` : ''}
-        ${(team.sharedWith || []).length ? `<span class="help warn-line">⚠️ 和「${esc(team.sharedWith.join('、'))}」用同一個資料夾。系統會把任務檔分開命名（例如 TASK-${esc(team.name)}.md），不會互相覆蓋，但兩組的檔案會混在一起，建議分開。</span>` : ''}</div>
-      <div class="field"><label>流程名稱</label><input id="w_name" value="${esc(wf.name)}" maxlength="40"></div>
-      <div class="field"><label>每件任務最多交接幾次</label><input id="t_hops" type="number" min="1" max="50" value="${CFG.maxRelayHops}"><span class="help">超過會暫停，請你決定下一步</span></div>
-      <div class="field"><label>緊急插話冷卻（分鐘）</label><input id="t_urgent" type="number" min="0" max="240" value="${CFG.urgentCooldownMin == null ? 5 : CFG.urgentCooldownMin}"><span class="help">PM 用【緊急】插話同事後，同一位同事要隔這麼久才能再被插話；填 0 ＝ 關閉這個功能</span></div>
-      <div class="field"><label>🔁 同一階段最多重做幾次</label><input id="h_rework" type="number" min="1" max="20" value="${CFG.harness.maxReworks}"><span class="help">被退回或自動檢查失敗超過這個次數，就暫停交給你決定</span></div>
-      <div class="field"><label>⏱ 每件任務時間上限（分鐘，0 = 不限）</label><input id="h_minutes" type="number" min="0" max="1440" value="${CFG.harness.maxTaskMinutes}"><span class="help">超過會暫停；回覆後會再給一次同樣的時間</span></div>
-      <div class="field"><label>🧪 每個自動檢查最多跑幾秒</label><input id="h_timeout" type="number" min="10" max="3600" value="${CFG.harness.checkTimeoutSec}"></div>
-      <div class="field"><label>🔄 對話用到幾 % 就換班（0 = 不自動換班）</label><input id="h_shift" type="number" min="0" max="95" value="${CFG.harness.shiftPercent}"><span class="help">建議 40：對話越長越容易漏掉細節、也越花額度。成員先寫交班筆記，再換成全新的對話接手，避免被自動壓縮而忘記細節</span></div>
-      <div class="field"><label>📦 開頭說明每幾輪完整重送一次（0 = 每輪都送）</label><input id="h_hdr" type="number" min="0" max="100" value="${CFG.harness.headerRefresh == null ? 10 : CFG.harness.headerRefresh}"><span class="help">身分、團隊、守則、記憶沒變時，同一段對話只送一行「說明沒有變動」，省下每輪重複的字數；每隔這麼多輪、或內容有變就完整重送</span></div>
-      <div class="field"><label>📏 每輪最多放多少字的守則</label><input id="h_gchars" type="number" min="200" max="8000" value="${CFG.harness.guideChars || 1200}"><span class="help">只放和這位成員有關的守則，📌 必讀與越具體的越優先；放不下的留在 GUIDES.md</span></div>
-      <div class="field full"><label>🔁 輪流工作的成員</label>
-        <div class="checks" id="w_turns">${members.map((m) => `<label><input type="checkbox" value="${esc(m.id)}" ${m.takeTurns ? 'checked' : ''}> ${esc(label(m))}</label>`).join('') || '<span class="help">這個小組還沒有成員：按左邊「＋ 新增成員」，小組選這一組</span>'}</div>
-        <span class="help">勾選的成員同一時間只有一位在動手，其他的排隊（只和同一小組比）。沒勾的成員不受限制。上方的次數、時間、換班設定是所有小組共用的。</span></div>
-      <div class="field full"><label class="opt"><input type="checkbox" id="w_strict" ${strict ? 'checked' : ''}> 🛡️ 交給「有寫入權限」的成員時，一律要我核准</label>
-        <span class="help">打開後，除了 🔒 階段，只要下一位成員能修改檔案，每次交接都會先等你核准（例如 QA 退回給 Coder）。比較安全，可以防止成員讀到的惡意內容自動連鎖執行，但每件任務要多按幾次核准。關閉時只在 🔒 階段核准。</span></div>
-      <div class="field full"><label>流程預覽</label><div class="flow-preview" id="w_preview"></div></div>
-      <div class="field full"><label>階段</label><div id="w_stages"></div>
-        <div class="tb-row"><button type="button" id="w_add">＋ 新增階段</button><button type="button" id="w_tpl">套用範本：PM → Coder → QA</button></div>
-      </div>
-      <div class="field full"><label>其他規則（所有成員都會看到）</label>
-        <textarea id="w_notes" rows="4" placeholder="例如：所有文件用繁體中文；程式要附使用說明；不要刪除 data 資料夾">${esc(wf.notes || '')}</textarea></div>
-    </div>
-    <div class="modal-actions">
-      ${(CFG.teams || []).length > 1 ? '<button class="danger" id="tm_del">刪除小組</button>' : ''}
-      <button id="tm_new">＋ 新增小組</button>
-      <span class="help">下一輪交接就會套用新流程。</span>
-      <span class="spacer"></span>
-      <button id="t_cancel">取消</button>
-      <button class="primary" id="t_save">儲存</button>
-    </div>`);
-  $('modal').classList.add('wide');
-
-  function preview() {
-    if (!wf.stages.length) { $('w_preview').innerHTML = '<span class="help">還沒有階段</span>'; return; }
-    const main = [], back = [];
-    wf.stages.forEach((st, i) => {
-      const o = members.find((m) => m.id === st.owner);
-      main.push(`<span class="chip">${esc((o ? (isImgAv(o.avatar) ? '👤' : o.avatar || '🤖') + ' ' : '❓ ') + st.name)}${st.approval ? ' 🔒' : ''}${(st.checks || []).length ? ' 🧪' : ''}</span>`);
-      for (const n of st.next) {
-        const j = wf.stages.findIndex((x) => x.id === n);
-        if (j !== i + 1) back.push(st.name + ' → ' + sName(n));
-      }
-    });
-    $('w_preview').innerHTML = main.join('<span class="arr">→</span>') +
-      (back.length ? `<div class="back">其他路線：${esc(back.join('、'))}</div>` : '') +
-      '<div class="back">🔒 = 交出前需要你核准；🧪 = 交出前自動檢查；最後一個階段做完就是任務完成</div>';
-  }
-  function renderStages() {
-    $('w_stages').innerHTML = wf.stages.map((st, i) => `
-      <div class="stage" data-i="${i}">
-        <div class="stage-head">
-          <span class="num">${i + 1}</span>
-          <input data-k="name" value="${esc(st.name)}" placeholder="階段名稱，例如：實作" maxlength="20">
-          <select data-k="owner"><option value="">（選擇負責成員）</option>${members.map((m) => `<option value="${esc(m.id)}" ${m.id === st.owner ? 'selected' : ''}>${esc(label(m))}</option>`).join('')}</select>
-          <span class="mini"><button type="button" data-act="up" title="上移">↑</button><button type="button" data-act="down" title="下移">↓</button><button type="button" data-act="del" title="刪除">🗑</button></span>
-        </div>
-        <div class="field"><label>要做什麼</label><textarea data-k="goal" rows="2" placeholder="這個階段的工作內容與規則">${esc(st.goal)}</textarea></div>
-        <div class="field"><label>交付物</label><input data-k="deliverable" value="${esc(st.deliverable)}" placeholder="例如：PLAN.md、測試報告"></div>
-        <div class="field"><label>完成後可以交給（都不勾 = 最後階段）</label>
-          <div class="checks">${wf.stages.filter((x) => x.id !== st.id).map((x) => `<label><input type="checkbox" data-next="${esc(x.id)}" ${st.next.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('') || '<span class="help">新增其他階段後才能選</span>'}</div>
-        </div>
-        <div class="field"><label>🧪 自動檢查（交出前在負責成員的工作資料夾執行，全部通過才交出；每行一個指令，可寫「名稱: 指令」，最多 5 個）</label><textarea data-checks rows="2" placeholder="例如：\n單元測試: npm test\n語法檢查: python -m py_compile main.py">${esc((st.checks || []).map((c) => (c.name ? c.name + ': ' : '') + c.command).join('\n'))}</textarea></div>
-        <label class="opt"><input type="checkbox" data-k="approval" ${st.approval ? 'checked' : ''}> 🔒 交出前需要你核准</label>
-      </div>`).join('') || '<p class="help">還沒有階段，按「＋ 新增階段」或套用範本。</p>';
-    $('w_stages').querySelectorAll('.stage').forEach((el) => {
-      const st = wf.stages[+el.dataset.i];
-      el.querySelectorAll('[data-k]').forEach((inp) => {
-        const k = inp.dataset.k;
-        inp.addEventListener(inp.type === 'checkbox' || inp.tagName === 'SELECT' ? 'change' : 'input', () => {
-          st[k] = inp.type === 'checkbox' ? inp.checked : inp.value;
-          if (k === 'name') { renderNextLabels(); }
-          preview();
-        });
-      });
-      el.querySelector('[data-checks]').addEventListener('input', (e) => { st.checks = e.target.value.split('\n').map((x) => x.trim()).filter(Boolean); preview(); });
-      el.querySelectorAll('[data-next]').forEach((cb) => cb.addEventListener('change', () => {
-        st.next = cb.checked ? [...st.next, cb.dataset.next] : st.next.filter((n) => n !== cb.dataset.next); preview();
-      }));
-      el.querySelectorAll('[data-act]').forEach((btn) => (btn.onclick = () => {
-        const i = +el.dataset.i, act = btn.dataset.act;
-        if (act === 'del') {
-          if (!confirm('刪除「' + (st.name || '這個階段') + '」？')) return;
-          wf.stages.splice(i, 1); wf.stages.forEach((x) => (x.next = x.next.filter((n) => n !== st.id)));
-        } else {
-          const j = act === 'up' ? i - 1 : i + 1; if (j < 0 || j >= wf.stages.length) return;
-          [wf.stages[i], wf.stages[j]] = [wf.stages[j], wf.stages[i]];
-        }
-        renderStages(); preview();
-      }));
-    });
-  }
-  function renderNextLabels() { // 階段改名時，其他卡片上的勾選文字跟著更新
-    $('w_stages').querySelectorAll('[data-next]').forEach((cb) => { cb.parentElement.lastChild.textContent = ' ' + sName(cb.dataset.next); });
-  }
-  renderStages(); preview();
-  $('w_add').onclick = () => {
-    const id = 's' + Date.now().toString(36);
-    const last = wf.stages[wf.stages.length - 1];
-    if (last && !last.next.length && confirm('要讓「' + last.name + '」做完後交給新階段嗎？')) last.next.push(id);
-    wf.stages.push({ id, name: '新階段', owner: '', goal: '', deliverable: '', approval: false, next: [] });
-    renderStages(); preview();
-    const cards = $('w_stages').querySelectorAll('.stage'); cards[cards.length - 1].scrollIntoView({ block: 'nearest' });
-  };
-  $('w_tpl').onclick = () => {
-    if (wf.stages.length && !confirm('用範本取代目前所有階段？')) return;
-    const t = FLOW_TEMPLATE();
-    // 依職責自動配對成員：PM / Coder / QA
-    const find = (re) => (members.find((m) => re.test(m.role || '')) || {}).id || '';
-    const pm = find(/PM|經理|規劃/i), coder = find(/Coder|工程|實作/i), qa = find(/QA|測試|品質/i);
-    t.stages[0].owner = pm; t.stages[1].owner = coder; t.stages[2].owner = qa; t.stages[3].owner = pm;
-    wf.name = t.name; wf.stages = t.stages; $('w_name').value = t.name;
-    renderStages(); preview();
-  };
-  $('t_cancel').onclick = closeModal;
-  document.querySelectorAll('[data-tf]').forEach((b) => (b.onclick = () => openTeamForm(b.dataset.tf)));
-  $('tm_new').onclick = openNewTeam;
-  if ($('tm_del')) $('tm_del').onclick = async () => {
-    if (!confirm('刪除小組「' + team.name + '」？（小組裡不能還有成員或進行中的任務）')) return;
-    try { await api('/api/teams/' + team.id, { method: 'DELETE' }); if (team.id === TEAM_SEL) TEAM_SEL = null; await loadWorkflow(); rememberTeamPage(); closeModal(); renderAgents(); updateTop(); toast('已刪除小組'); }
-    catch (e) { toast(e.message); }
-  };
-  $('t_save').onclick = async () => {
-    wf.name = $('w_name').value; wf.notes = $('w_notes').value;
-    const missing = wf.stages.filter((x) => !x.owner).map((x) => x.name);
-    if (missing.length && !confirm('這些階段還沒指定負責成員：' + missing.join('、') + '\n還是要儲存嗎？')) return;
-    try {
-      const takeTurns = [...document.querySelectorAll('#w_turns input:checked')].map((x) => x.value);
-      const harness = { maxReworks: $('h_rework').value, maxTaskMinutes: $('h_minutes').value, checkTimeoutSec: $('h_timeout').value, shiftPercent: $('h_shift').value, guideChars: $('h_gchars').value, headerRefresh: $('h_hdr').value };
-      await api('/api/team', { method: 'PUT', body: JSON.stringify({ teamId: team.id, name: $('tm_name').value, icon: $('tm_icon').value, cwd: $('tm_cwd').value, moveMembers: !!($('tm_move') && $('tm_move').checked), workflow: wf, maxRelayHops: $('t_hops').value, urgentCooldownMin: $('t_urgent').value, takeTurns, approveWritableHandoffs: $('w_strict').checked, harness }) });
-      await loadWorkflow(); closeModal(); renderAgents(); updateTop(); toast('✅ ' + $('tm_name').value + ' 的工作流程已儲存');
-    } catch (e) { toast(e.message); }
-  };
-}
-
 // ---- 任務 ----
 let TASKS = null, WF = null;
 async function loadTasks() {
@@ -1996,7 +1827,7 @@ async function openHarness(tab) {
     <div class="modal-actions"><button id="hn_flow">⚙️ 工作流程與預算</button><span class="spacer"></span><button id="hn_close">關閉</button></div>`);
   $('modal').classList.add('wide');
   $('hn_close').onclick = closeModal;
-  $('hn_flow').onclick = openTeamForm;
+  $('hn_flow').onclick = () => openTeamForm();
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => openHarness(b.dataset.tab)));
   document.querySelectorAll('[data-go]').forEach((b) => (b.onclick = (e) => { e.preventDefault(); openHarness(b.dataset.go); }));
   const act = async (path, method, payload) => {

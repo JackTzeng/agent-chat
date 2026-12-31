@@ -1,0 +1,36 @@
+/* ⚙️ 工作流程視窗（v3.63.0）；顏色變數在 index.html */
+.wf-say { border: 1.5px solid var(--accent); background: var(--accent-soft); border-radius: 14px; padding: 12px 14px; margin: 10px 0 14px; }
+.wf-say > b { display: block; margin-bottom: 6px; }
+.wf-say textarea { width: 100%; min-height: 74px; background: var(--panel); }
+.wf-say .tb-row { margin-top: 8px; }
+.wf-say select { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 5px 8px; max-width: 100%; }
+.wf-say .help, .wf-head .help, .wf-none { font-size: 13px; color: var(--muted); font-weight: 400; }
+.wf-said { font-size: 13px; margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-said span { color: var(--muted); }
+.wf-err { color: var(--err); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+.wf-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 8px; font-weight: 600; }
+.wf-tag { font-size: 12px; font-weight: 400; border-radius: 20px; padding: 2px 10px; background: var(--accent); color: #fff; }
+.wf-list.busy { opacity: .5; pointer-events: none; }
+.wf-st { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); padding: 10px 12px; margin-bottom: 8px; }
+.wf-st.new { border-color: var(--user); box-shadow: inset 4px 0 0 var(--user); }
+.wf-st .r1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-st .r1 > button { padding: 3px 9px; font-size: 13px; }
+.wf-st .num { font-weight: 700; color: var(--accent); }
+.wf-st .own { font-size: 13px; color: var(--muted); }
+.wf-st .own.no { color: var(--err); }
+.wf-st .lk { font-size: 13px; display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.wf-st .chg { font-size: 12px; color: #fff; background: var(--user); border-radius: 20px; padding: 1px 8px; }
+.wf-st .gl { font-size: 13px; margin: 4px 0 0 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wf-st .nx { font-size: 12px; color: var(--muted); margin: 4px 0 0 20px; }
+.wf-st .tip { font-size: 13px; margin: 6px 0 0 20px; background: var(--accent-soft); border-radius: 8px; padding: 6px 10px; }
+.wf-st .tip button { padding: 2px 10px; font-size: 13px; }
+.wf-st .ed { margin: 10px 0 0 20px; }
+.wf-st .ed input:not([type=checkbox]), .wf-st .ed select, .wf-st .ed textarea { background: var(--panel); }
+.wf-st .ed textarea { min-height: 54px; }
+.wf-del { font-size: 13px; color: var(--err); margin: 0 0 8px; }
+.wf-fold { border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; margin-top: 8px; }
+.wf-fold > summary { cursor: pointer; font-weight: 600; }
+.wf-fold > summary span { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 6px; }
+.wf-fold .fgrid { margin-top: 10px; }
+.wf-fold textarea { min-height: 80px; }
+@media (max-width: 640px) { .wf-st .gl, .wf-st .nx, .wf-st .tip, .wf-st .ed { margin-left: 0; } }

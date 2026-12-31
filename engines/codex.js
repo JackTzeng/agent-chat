@@ -15,6 +15,14 @@ function command(agent, sid, prompt, ctx) {
   return { cmd: getBin('codex'), args };
 }
 
+// 💬 一次性（排工作流程用）：唯讀沙箱（不能改檔；Codex 沒有「完全不給工具」的選項），不載入使用者設定裡的 MCP，不留對話檔
+function oneShot(agent, ctx) {
+  const args = ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-c', 'sandbox_mode="read-only"'];
+  if (agent.model) args.push('-m', agent.model);
+  if (agent.effort) args.push('-c', 'model_reasoning_effort="medium"');
+  return { cmd: ctx.getBin('codex'), args: [...args, '-'] };
+}
+
 function parseCodex(ev, emit) {
   const it = ev.item || {};
   if (ev.type === 'thread.started' && ev.thread_id) emit({ kind: 'session', id: ev.thread_id });
@@ -43,4 +51,4 @@ function parseCodex(ev, emit) {
 
 const parser = () => parseCodex;
 
-module.exports = { id: 'codex', label: 'Codex', command, parser, parseCodex };
+module.exports = { id: 'codex', label: 'Codex', command, oneShot, parser, parseCodex };

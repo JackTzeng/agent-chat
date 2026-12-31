@@ -1,7 +1,7 @@
 // Agent Chat — 把 Claude Code 與 Codex CLI 包成聊天介面
 // 不需要 npm install，只要 Node.js 18 以上。啟動：node server.js
 'use strict';
-const VERSION = '3.60.1';
+const VERSION = '3.63.0';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -909,6 +909,7 @@ function pauseProject(scope, { mode = 'finish', reason = '', via = 'web' } = {})
     const run = runs.get(a.id);
     if (run && run.proc && rec.mode === 'now' && !run.opts.shift && !run.interrupt) { run.interrupt = { pause: scope }; proctree.killTree(run.proc); }
   }
+  if (rec.mode === 'now') flowDraft.cancelScope(scope); // 💬 正在排的流程草稿也停
   // 每段需要的對話各寫一份交班筆記（成員還在工作就排在這一輪之後）
   const why = rec.reason ? '（原因：' + rec.reason + '）' : '';
   for (const a of members) {
@@ -2180,8 +2181,19 @@ const publicAgent = (a) => ({
 });
 
 // 🧭 v3.59.0：HTTP 路由依功能拆到 routes/*.js（每個模組只拿到它要用的東西）
-const routeDeps = { send, readBody, timers, reporter, updater, runs, agentById, tasks, interject, harness, contextLoad, headerRefresh, AGENTS, rtkStatus };
-const ROUTES = ['timers', 'diag', 'update', 'tasks', 'harness'].map((n) => require('./routes/' + n)(routeDeps));
+// 💬 工作流程用說的（flowdraft.js）：一次性、唯讀，不走 startRun
+const flowdraftLib = require('./flowdraft');
+const flowDraft = flowdraftLib.create({
+  engines, agentById, killTree: (p) => proctree.killTree(p), redact: (t) => security.redact(t, secretList()), isPaused: (a) => !!pauseOf(a),
+  cleanWorkflow: taskLib.cleanWorkflow, record: (e) => harness.record(e),
+  spawn: (cmd, args, { cwd, env }) => {
+    const needShell = IS_WIN && !/\.exe$/i.test(cmd); // .cmd 要透過 cmd.exe；空字串參數要寫成 ""，不然會消失
+    const q = (x) => (needShell && (x === '' || (/[\s&|<>^()]/.test(x) && !x.includes('"'))) ? '"' + x + '"' : x);
+    return proctree.track(spawn(q(cmd), args.map(q), { cwd, shell: needShell, env: { ...security.safeEnvironment(), ...env }, windowsHide: true, ...proctree.groupOpts() }));
+  },
+});
+const routeDeps = { send, readBody, timers, reporter, updater, runs, agentById, tasks, interject, harness, contextLoad, headerRefresh, AGENTS, rtkStatus, flowDraft, teamById, teamMembers };
+const ROUTES = ['timers', 'diag', 'update', 'tasks', 'harness', 'flow'].map((n) => require('./routes/' + n)(routeDeps));
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -2547,7 +2559,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/roles' && req.method === 'GET') return send(res, 200, { roles: loadRoleTemplates(), dir: path.join(DATA_DIR, 'roles') });
     if (p === '/api/config' && req.method === 'GET') {
       return send(res, 200, {
-        agents: CONFIG.agents.map((a) => ({ ...maskAgent(a), caps: caps.of(a) })), teams: CONFIG.teams.map((t) => ({ ...t, sharedWith: sharedWith(t) })), workflow: CONFIG.teams[0].workflow, maxRelayHops: maxHops(), urgentCooldownMin: urgentCooldownMs() / 60000, approveWritableHandoffs: CONFIG.approveWritableHandoffs === true,
+        agents: CONFIG.agents.map((a) => ({ ...maskAgent(a), caps: caps.of(a) })), teams: CONFIG.teams.map((t) => ({ ...t, sharedWith: sharedWith(t), workflowRev: flowdraftLib.rev(t.workflow) })), workflow: CONFIG.teams[0].workflow, maxRelayHops: maxHops(), urgentCooldownMin: urgentCooldownMs() / 60000, approveWritableHandoffs: CONFIG.approveWritableHandoffs === true,
         harness: harness.cfg(),
         localLlm: { defaults: localllm.DEFAULTS, hosts: localllm.allowedHosts(), hasKey: !!process.env.LOCAL_LLM_KEY },
         options: { modules: mods.catalog(), engines: ENGINES, efforts: EFFORTS, permissionModes: PERMISSION_MODES, sandboxes: SANDBOXES, agyAccess: AGY_ACCESS },
@@ -2743,6 +2755,16 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const team = teamById(body.teamId) || CONFIG.teams[0];
       if (body.teamId && team.id !== body.teamId) return send(res, 404, { error: '找不到這個小組' });
+      // 流程先檢查、先備份，都過了才開始改其他設定
+      let nextFlow = null;
+      if (body.workflow && typeof body.workflow === 'object') {
+        if (body.workflowRev && body.workflowRev !== flowdraftLib.rev(team.workflow)) return send(res, 409, { error: '這個小組的流程剛剛在別的地方改過了。請關掉視窗重新打開，再改一次', code: 'stale' });
+        nextFlow = taskLib.cleanWorkflow(body.workflow, teamMembers(team.id));
+        const clash = tasks.workflowConflict(team.id, nextFlow);
+        if (clash) return send(res, 409, { error: clash });
+        if (flowdraftLib.rev(nextFlow) === flowdraftLib.rev(team.workflow)) nextFlow = null;
+      }
+      const undo = { team: { ...team }, hops: CONFIG.maxRelayHops, urgent: CONFIG.urgentCooldownMin, harness: { ...CONFIG.harness } };
       if (typeof body.name === 'string' && body.name.trim()) {
         const n = body.name.trim().slice(0, 20);
         if (CONFIG.teams.some((t) => t !== team && t.name === n)) return send(res, 400, { error: '已經有叫「' + n + '」的小組' });
@@ -2762,7 +2784,10 @@ const server = http.createServer(async (req, res) => {
         for (const a of moving) { a.cwd = cwd; dropSessions(a.id); }
         if (moving.length) reloadAgents();
       }
-      if (body.workflow && typeof body.workflow === 'object') team.workflow = taskLib.cleanWorkflow(body.workflow, teamMembers(team.id));
+      if (nextFlow) {
+        try { tasks.backupWorkflow(team.id); } catch (e) { return send(res, 500, { error: '沒辦法備份現在的流程，所以沒有套用：' + e.message }); }
+        team.workflow = nextFlow;
+      }
       const h = Math.round(Number(body.maxRelayHops));
       if (h >= 1 && h <= 50) CONFIG.maxRelayHops = h;
       if (body.urgentCooldownMin !== undefined && body.urgentCooldownMin !== '') { const u = Math.round(Number(body.urgentCooldownMin)); if (u >= 0 && u <= 240) CONFIG.urgentCooldownMin = u; }
@@ -2781,7 +2806,12 @@ const server = http.createServer(async (req, res) => {
         for (const x of teamMembers(team.id)) { if (body.takeTurns.includes(x.id)) x.takeTurns = true; else delete x.takeTurns; }
         reloadAgents();
       }
-      saveConfig(); tasks.workflowSaved(team.id); harness.docs(); agentsChanged(); pump();
+      try { saveConfig(); } catch (e) { // 存檔失敗：小組、流程、共用次數都還原，不能回報成功
+        for (const k of Object.keys(team)) delete team[k];
+        Object.assign(team, undo.team); CONFIG.maxRelayHops = undo.hops; CONFIG.urgentCooldownMin = undo.urgent; CONFIG.harness = undo.harness;
+        return send(res, 500, { error: '存檔失敗，設定沒有改變：' + e.message, code: 'SAVE_FAILED' });
+      }
+      tasks.writeWorkflowDocs(); harness.docs(); agentsChanged(); pump();
       return send(res, 200, { ok: true });
     }
     if (p === '/api/resetall' && req.method === 'POST') {

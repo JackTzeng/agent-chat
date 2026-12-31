@@ -805,15 +805,39 @@ exports.create = function create(ctx) {
       }
     }
   }
-  function workflowSaved(teamId) {
-    try {
-      fs.mkdirSync(HIST, { recursive: true });
-      const d = new Date();
-      const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
-      const team = ctx.teamById(teamId) || teams()[0];
-      fs.writeFileSync(path.join(HIST, 'workflow-' + team.id + '-' + stamp + '.json'), JSON.stringify(team.workflow, null, 2));
-    } catch {}
-    writeWorkflowDocs();
+  // 套用新流程之前：把現在的版本存進 workflow-history（失敗就丟錯，呼叫端不套用）
+  function backupWorkflow(teamId) {
+    const team = ctx.teamById(teamId);
+    if (!team || !team.workflow) return;
+    fs.mkdirSync(HIST, { recursive: true });
+    const d = new Date();
+    const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '-' + String(d.getMilliseconds()).padStart(3, '0');
+    jsonstore.writeFileAtomic(path.join(HIST, 'workflow-' + team.id + '-' + stamp + '.json'), JSON.stringify(team.workflow, null, 2));
+  }
+  // 上一版流程：備份裡最新、而且和現在不一樣的那一份（沒有就 null）
+  function previousWorkflow(teamId) {
+    const team = ctx.teamById(teamId);
+    if (!team) return null;
+    const re = /^workflow-(.+?)-(\d{8}-\d{6}(?:-\d{3})?)\.json$/, now = JSON.stringify(team.workflow);
+    let files = []; try { files = fs.readdirSync(HIST); } catch { return null; }
+    const mine = files.map((f) => { const m = re.exec(f); return m && m[1] === team.id ? { f, at: m[2] } : null; }).filter(Boolean).sort((a, b) => (a.at < b.at ? 1 : -1));
+    for (const { f, at } of mine) {
+      try {
+        const w = JSON.parse(fs.readFileSync(path.join(HIST, f), 'utf8'));
+        if (!w || !Array.isArray(w.stages) || !w.stages.some((x) => x.owner) || JSON.stringify(w) === now) continue;
+        return { at: at.slice(0, 4) + '/' + at.slice(4, 6) + '/' + at.slice(6, 8) + ' ' + at.slice(9, 11) + ':' + at.slice(11, 13), workflow: cleanWorkflow(w, teamMembers(team.id)) };
+      } catch {}
+    }
+    return null;
+  }
+  // 新流程會不會弄壞進行中的任務：任務正在用的階段（目前的、等核准的兩邊、正在檢查的）被刪掉或沒有負責人
+  function workflowConflict(teamId, next) {
+    const t = activeOf(teamId);
+    if (!t) return '';
+    const used = new Set([t.stageId, t.pending && t.pending.fromStage, t.pending && t.pending.toStage, t.checking && t.checking.stageId].filter(Boolean));
+    const cur = wf(t).stages;
+    const broken = cur.filter((s) => used.has(s.id) && s.owner && !(next.stages.find((x) => x.id === s.id) || {}).owner).map((s) => '「' + s.name + '」');
+    return broken.length ? '任務 #' + t.id + ' 正在用' + broken.join('、') + '階段，新的流程把它刪掉或沒有指定負責人。請等任務結束（或先停止任務）再套用' : '';
   }
 
   const summary = (t) => t && ({
@@ -835,7 +859,7 @@ exports.create = function create(ctx) {
     // 唯讀成員的檢查：工作資料夾與所有額外資料夾一輪前後有沒有檔案被改
     snapshotAll: (agent) => snapshot([{ dir: agent.cwd, prefix: '' }, ...(agent.extraDirs || []).map((d) => ({ dir: d.path, prefix: '[' + path.basename(d.path) + ']' }))]),
     diffSnapshots,
-    taskDocName: (id) => { const t = get(id); return t ? taskDocName(t) : 'TASK.md'; }, noteInterrupt, addNote, start, approve, reject, reply, stop, workflowSaved, writeWorkflowDocs,
+    taskDocName: (id) => { const t = get(id); return t ? taskDocName(t) : 'TASK.md'; }, noteInterrupt, addNote, start, approve, reject, reply, stop, backupWorkflow, previousWorkflow, workflowConflict, writeWorkflowDocs,
     // 相容舊介面：active() 是最近更新的一件；actives() 是所有小組進行中的任務
     active: () => summary(actives().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]),
     actives: () => actives().map(summary),
