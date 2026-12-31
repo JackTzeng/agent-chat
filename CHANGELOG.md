@@ -1,5 +1,12 @@
 # 更新紀錄
 
+## v3.62.1（2026-12-31）
+🔄 **更新 Claude 與 Codex 的可用模型**
+- Claude 新增 **Opus 5.6**、**Sonnet 5.6**（需 **Claude Code 2.1.354 以上**，PowerShell：`claude.cmd --version` 查版本、`claude.cmd update` 更新）；Opus 5.5、Sonnet 5.5 保留，舊版 Claude Code 或公司方案還沒開放 5.6 時可以用
+- 新增 Claude 成員的預設模型改成 Opus 5.6；成員範本與 `agents.example.json` 也改用 5.6
+- Codex 移除 GPT-5.6 Sol／GPT-5.6 Terra：OpenAI 12/2 已從 Codex 選單拿掉，12/23 起自動換成 GPT-6.2 Sol／GPT-6.1 Terra
+- 現有成員的模型不會自動更改，要到 ⚙️ 成員設定改選；已經設成移除模型的成員，設定會顯示成「自訂」，不會被改掉
+
 ## v3.62.0（2026-12-31）
 🤖 **子代理模組：讓 Claude Code／Codex 成員自己開臨時幫手，同時做幾件事再彙整**
 - 🧩 成員設定 →「＋ 加入模組」→「🤖 子代理」：最多同時幾個（1～8）、子代理用的模型；Claude 可選「只查資料」（預設）或「也可以動手」。Codex 的子代理權限一定和成員一樣，沒辦法單獨設成唯讀
