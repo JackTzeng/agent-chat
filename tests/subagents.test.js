@@ -16,7 +16,7 @@ const runresult = require('../runresult');
 const line = require('../line');
 const mods = require('../modules');
 
-const ctx = (o = {}) => ({ version: () => [9, 0, 0], caps: { acts: true }, writeFile: (a, j) => { ctx.json = j; return '/data/sub agents/x.json'; }, foreign: () => [], ...o });
+const ctx = (o = {}) => ({ version: () => [9, 0, 0], caps: { acts: true }, writeFile: (a, kind, j) => { ctx[kind] = j; return '/data/sub agents/x.' + kind + '.json'; }, scan: () => ({ agents: [], skills: [] }), ...o });
 const E = engines.create({ getBin: (e) => '/bin/' + e, rtkWanted: () => false });
 
 test('准不准：有模組才開；群組一律關；沒加模組照 CLI 原樣；本地 LLM／agy 沒有', () => {
@@ -32,34 +32,36 @@ test('准不准：有模組才開；群組一律關；沒加模組照 CLI 原樣
 
 test('Claude：只查資料＝唯讀工具、內建與其他子代理都擋掉、等做完才結束', () => {
   const a = { engine: 'claude', modules: ['subagents'], tools: 'Bash,Read', disallowedTools: ['Bash(rm *)'] };
-  const p = S.plan(a, 'on', ctx({ foreign: () => ['writer', '壞"名'], remembered: ['later'] }));
-  assert.deepEqual(ctx.json.helper.tools, ['Read'], '不能比成員自己的工具多');
-  assert.equal(ctx.json.helper.model, 'sonnet', '沒設定過用較省的');
+  const p = S.plan(a, 'on', ctx({ scan: () => ({ agents: ['writer', 'fix/er'], skills: ['forky'] }), remembered: { agents: ['later'], skills: [] } }));
+  assert.deepEqual(ctx.agents.helper.tools, ['Read'], '不能比成員自己的工具多');
+  assert.equal(ctx.agents.helper.model, 'sonnet', '沒設定過用較省的');
   assert.equal(p.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1'); assert.equal(p.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS, '3');
   const r = E.command(a, 'sid', '', { subagents: p }), s = r.args.join(' ');
-  assert.match(s, /--tools Bash,Read,Agent /); assert.ok(r.args.includes('/data/sub agents/x.json'), '傳檔案路徑，不傳 JSON');
-  assert.match(s, /--disallowedTools Bash\(rm \*\) Agent\(writer\) Agent\(later\) --agents/);
+  assert.match(s, /--tools Bash,Read,Agent /); assert.ok(r.args.includes('/data/sub agents/x.agents.json'), '傳檔案路徑，不傳 JSON');
+  assert.match(s, /--disallowedTools Bash\(rm \*\) Workflow --agents .* --settings /);
+  assert.deepEqual(ctx.settings.permissions.deny, ['Agent(writer)', 'Agent(fix/er)', 'Agent(later)', 'Skill(forky)'], '規則放設定檔：不怕特殊名稱與命令列長度');
+  assert.match(S.plan(a, 'on', ctx({ scan: () => ({ agents: ['a(b)'], skills: [] }) })).reason, /沒辦法保證/, '寫不進規則的就整個關掉');
   assert.equal(r.env, p.env);
   assert.doesNotMatch(s, /dangerously|bypass/);
 });
 
 test('Claude：也可以動手只在成員自己能動手時；群組、舊版、被規則擋掉 → 關掉並說明', () => {
   const a = { engine: 'claude', subagents: { max: 2, model: '', acts: true } };
-  assert.equal(S.plan(a, 'on', ctx()).acts, true); assert.equal(ctx.json.helper.tools, undefined);
-  assert.equal(S.plan(a, 'on', ctx({ caps: { acts: false } })).acts, false); assert.deepEqual(ctx.json.helper.tools, S.READ_TOOLS);
-  assert.deepEqual(E.command(a, null, '', { subagents: S.plan(a, 'off', ctx()) }).args.slice(-3), ['--disallowedTools', 'Agent', 'Task']);
-  assert.match(S.plan(a, 'on', ctx({ version: () => [2, 1, 200] })).reason, /2\.1\.200 太舊/);
+  assert.equal(S.plan(a, 'on', ctx()).acts, true); assert.equal(ctx.agents.helper.tools, undefined);
+  assert.equal(S.plan(a, 'on', ctx({ caps: { acts: false } })).acts, false); assert.deepEqual(ctx.agents.helper.tools, S.READ_TOOLS);
+  assert.deepEqual(E.command(a, null, '', { subagents: S.plan(a, 'off', ctx()) }).args.slice(-4), ['--disallowedTools', 'Agent', 'Task', 'Workflow']);
+  assert.match(S.plan(a, 'on', ctx({ version: () => [2, 1, 200] })).reason, /2\.1\.200 太舊/); assert.match(S.plan(a, 'on', ctx({ version: () => null })).reason, /查不到/);
   assert.match(S.plan({ ...a, disallowedTools: ['Agent'] }, 'on', ctx()).reason, /禁止的規則/);
   assert.match(S.plan({ ...a, subagents: {}, tools: 'Bash' }, 'on', ctx()).reason, /可用工具/);
 });
 
-test('Codex：數量、模型；群組關閉只傳給認得的版本', () => {
+test('Codex：數量、模型；群組在每個版本都關得掉', () => {
   const a = { engine: 'codex', subagents: { max: 2, model: 'gpt-6-sol', acts: true } };
   const p = S.plan(a, 'on', ctx()); assert.equal(p.acts, null);
   const s = E.command(a, null, '', { subagents: p }).args.join(' ');
   assert.match(s, /agents\.max_concurrent_threads_per_session=2 -c agents\.default_subagent_model="gpt-6-sol"/);
   assert.match(E.command(a, null, '', { subagents: S.plan(a, 'off', ctx()) }).args.join(' '), /agents\.enabled=false/);
-  for (const v of [null, [0, 160, 0]]) assert.doesNotMatch(E.command(a, null, '', { subagents: S.plan(a, 'off', ctx({ version: () => v })) }).args.join(' '), /agents\./);
+  for (const v of [null, [0, 160, 0]]) assert.match(E.command(a, null, '', { subagents: S.plan(a, 'off', ctx({ version: () => v })) }).args.join(' '), /-c features\.multi_agent=false/, '舊版或查不到版本也要關掉');
   assert.match(S.plan(a, 'on', ctx({ version: () => [0, 177, 3] })).reason, /太舊/);
 });
 
@@ -71,11 +73,18 @@ test('設定：範圍、非法模型；Codex 不能存「可以動手」；.md �
   assert.equal(S.settings({ engine: 'claude', modules: ['subagents'] }).acts, false);
 });
 
-test('找得到專案、使用者、外掛定義的子代理', () => {
+test('找得到專案、使用者、已安裝外掛定義的子代理，以及會自己開子代理的 Skill', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sub-')), w = (f, t) => { const p = path.join(d, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); };
-  w('proj/.claude/agents/a.md', '---\nname: writer\ntools: Bash\n---\nx'); w('proj/.claude/agents/team/b.md', 'no front'); w('proj/sub/k.txt', '');
-  w('home/agents/c.md', '---\r\nname: "mine"\r\n---\r\n'); w('home/plugins/cache/p1/agents/d.md', '---\nname: rev\n---\n'); w('home/plugins/cache/p1/.claude-plugin/plugin.json', '{"name":"kit"}');
-  assert.deepEqual(S.foreignAgents({ cwd: path.join(d, 'proj', 'sub') }, path.join(d, 'home')).sort(), ['b', 'kit:rev', 'mine', 'writer']);
+  w('proj/.claude/agents/a.md', '---\nname: writer # note\ntools: Bash\n---\nx'); w('proj/.claude/agents/team/b.md', 'no front'); w('proj/sub/k.txt', '');
+  w('home/agents/c.md', '---\r\nname: "mi/ne"\r\n---\r\n');
+  w('home/plugins/cache/p1/agents/review/d.md', '---\nname: sec\n---\n'); w('home/plugins/cache/p1/.claude-plugin/plugin.json', '{"name":"kit"}'); w('home/plugins/cache/p1/skills/s/SKILL.md', '---\ncontext: fork\n---\n');
+  w('home/plugins/marketplaces/m/plugins/x/agents/no.md', '---\nname: notinstalled\n---\n');
+  w('home/plugins/installed_plugins.json', JSON.stringify({ version: 2, plugins: { 'kit@m': [{ installPath: path.join(d, 'home/plugins/cache/p1') }] } }));
+  w('proj/.claude/skills/forky/SKILL.md', '---\nname: other\ncontext: fork\n---\n'); w('proj/.claude/skills/plain/SKILL.md', '---\nname: plain\n---\ncontext: fork'); w('proj/.claude/commands/go.md', '---\ncontext: "fork"\n---\n');
+  const want = ['b', 'kit:review:sec', 'mi/ne', 'writer'];
+  try { w('ext/z.md', '---\nname: linked\n---\n'); fs.symlinkSync(path.join(d, 'ext'), path.join(d, 'proj/.claude/agents/ln'), 'junction'); want.push('linked'); } catch {}
+  const r = S.scan({ cwd: path.join(d, 'proj', 'sub') }, path.join(d, 'home'));
+  assert.deepEqual(r.agents.sort(), want.sort()); assert.deepEqual(r.skills.sort(), ['forky', 'go', 'kit:s', 'other']);
   fs.rmSync(d, { recursive: true, force: true });
 });
 
@@ -124,15 +133,30 @@ test('Codex 事件：只有數量；沒回報的在新版算結果不明、舊�
   assert.equal(S.codexReports([0, 177, 3]), false); assert.equal(S.codexReports([0, 180, 0]), true);
 });
 
+test('Skill 自己開子代理（context: fork）：開始時就通報，之後的步驟歸在它底下', () => {
+  const out = run('claude', [main(use('s', 'Skill', { skill: 'forky' })), sys('task_started', 's', { task_type: 'local_agent', subagent_type: 'general-purpose' }), kid('s', use('k', 'Bash', { command: 'ls' }))]);
+  assert.deepEqual(out.filter((e) => e.kind === 'subrun'), [{ kind: 'subrun', id: 's', type: 'general-purpose', skill: 'forky' }]);
+  assert.equal(out.find((e) => e.event === 'start').name, 'Skill forky');
+});
+
+test('rtk 和禁止規則合在同一個 --settings', () => {
+  const E2 = engines.create({ getBin: () => 'claude', rtkWanted: () => true, rtkBin: () => 'rtk', rtkSettingsFile: (b, f) => 'merged:' + (f || '') });
+  const a = E2.command({ engine: 'claude' }, null, '', { subagents: { settingsFile: 'x.json' } }).args;
+  assert.equal(a.filter((x) => x === '--settings').length, 1); assert.ok(a.includes('merged:x.json'));
+});
+
 const MOCK = `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('2.1.358 (Claude Code)'); process.exit(0); }
 let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
   const o = (x) => console.log(JSON.stringify(x)), fs = require('fs');
   const f = process.argv[process.argv.indexOf('--agents') + 1];
-  fs.appendFileSync(process.env.MOCKLOG, JSON.stringify({ args: process.argv.slice(2), bg: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS || '', hint: /【子代理（臨時幫手）】/.test(s), def: process.argv.includes('--agents') ? JSON.parse(fs.readFileSync(f, 'utf8')) : null }) + '\\n');
+  const sf = process.argv.indexOf('--settings'), deny = sf > 0 ? JSON.parse(fs.readFileSync(process.argv[sf + 1], 'utf8')).permissions.deny : [];
+  fs.appendFileSync(process.env.MOCKLOG, JSON.stringify({ args: process.argv.slice(2), deny, bg: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS || '', hint: /【子代理（臨時幫手）】/.test(s), def: process.argv.includes('--agents') ? JSON.parse(fs.readFileSync(f, 'utf8')) : null }) + '\\n');
   const u = { input_tokens: 10, output_tokens: 1 }, main = (c) => o({ type: 'assistant', parent_tool_use_id: null, message: { content: [c], usage: u } });
   o({ type: 'system', subtype: 'init', session_id: 'x1', agents: ['helper', 'sneaky'] });
-  for (const id of ['a', 'b']) { main({ type: 'tool_use', id, name: 'Agent', input: { description: 'job ' + id } }); o({ type: 'system', subtype: 'task_started', tool_use_id: id }); }
+  if (!deny.includes('Agent(sneaky)') && process.argv.includes('--agents')) return setTimeout(() => { main({ type: 'text', text: '不該出現' }); }, 1500);
+  if (/FORK/.test(s)) { main({ type: 'tool_use', id: 'f', name: 'Skill', input: { skill: 'forky' } }); o({ type: 'system', subtype: 'task_started', tool_use_id: 'f', task_type: 'local_agent', subagent_type: 'general-purpose' }); return setTimeout(() => main({ type: 'text', text: '不該出現' }), 1500); }
+  for (const id of ['a', 'b']) { main({ type: 'tool_use', id, name: 'Agent', input: { description: 'job ' + id, subagent_type: 'helper' } }); o({ type: 'system', subtype: 'task_started', tool_use_id: id }); }
   o({ type: 'system', subtype: 'task_notification', tool_use_id: 'a', status: 'completed', summary: 'fine', usage: { duration_ms: 1000, total_tokens: 10 } });
   if (/HANG/.test(s)) return setTimeout(() => {}, 60000);
   o({ type: 'system', subtype: 'task_notification', tool_use_id: 'b', status: 'failed', usage: {} });
@@ -168,15 +192,29 @@ test('整合：存設定 → 帶參數啟動 → 沒做完時任務停下來 →
   const task = await until(async () => { const x = (await api('/api/tasks')).tasks.find((y) => y.status !== 'running'); return x; }, '任務停下來');
   assert.equal(task.status, 'waiting_user', '有子代理沒做完：不進驗收'); assert.equal(task.blocked.kind, 'subagent');
   const r0 = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[0]);
+  const r00 = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[1]);
+  assert.deepEqual(r0.deny, []); assert.deepEqual(r00.deny, ['Agent(sneaky)'], '啟動後才發現的：還沒開始做事就停掉，擋住後重來');
   assert.equal(r0.bg, '1'); assert.equal(r0.hint, true); assert.equal(r0.def.helper.model, 'haiku'); assert.deepEqual(r0.def.helper.tools, S.READ_TOOLS);
   const h = (await api('/api/history/solo')).history.at(-1).segments;
-  assert.ok(h.some((s) => /還有其他子代理：sneaky/.test(s.text || '')) && h.some((s) => /1 個子代理沒做完/.test(s.text || '')));
+  assert.ok(!h.some((s) => /不該出現/.test(s.text || '')) && h.some((s) => /1 個子代理沒做完/.test(s.text || '')));
 
   await api('/api/chat/solo', 'POST', { text: 'HANG' });
   await until(async () => ((await api('/api/history/solo')).live || []).some((s) => s.st === 'ok'), '第一個完成');
   await api('/api/stop/solo', 'POST', {});
   const last = await until(async () => { const x = await api('/api/history/solo'); return !x.live && x.history.at(-1); }, '停止');
   assert.equal(last.segments.find((s) => s.id === 'b' && s.event === 'end').st, 'stop');
-  const r1 = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1));
-  assert.ok(r1.args.includes('Agent(sneaky)'), '啟動後才發現的，下一輪就禁止');
+
+  // 接受有缺的結果：直接用保留的那份，不再叫成員重跑
+  const runs = () => fs.readFileSync(log, 'utf8').trim().split('\n').length, n0 = runs();
+  await api('/api/tasks/' + task.id + '/reply', 'POST', { text: '照這個結果繼續' });
+  const t2 = (await api('/api/tasks')).tasks.find((y) => y.id === task.id);
+  assert.equal(t2.status, 'awaiting_approval'); assert.equal(runs(), n0);
+
+  // Skill 自己開子代理：馬上停掉這一輪並說明，下一輪先擋住
+  await api('/api/chat/solo', 'POST', { text: 'FORK' });
+  const fk = await until(async () => { const x = await api('/api/history/solo'), l = x.history.at(-1); return !x.live && l.segments && l.segments.some((s) => s.type === 'error' && /forky/.test(s.text)) && l; }, '停掉 fork');
+  assert.ok(!fk.segments.some((s) => /不該出現/.test(s.text || '')));
+  await api('/api/chat/solo', 'POST', { text: '再來' });
+  await until(async () => runs() === n0 + 2, '下一輪');
+  assert.ok(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1)).deny.includes('Skill(forky)'));
 });

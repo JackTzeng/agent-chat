@@ -13,7 +13,7 @@ function command(agent, sid, prompt, ctx, extra = {}) {
   // 🤖 子代理：這一輪開或關（subagents.js 決定）。Codex 的子代理權限一定和成員一樣，沒有另外的唯讀設定
   const sub = extra.subagents || {};
   if (sub.on) { opts.push('-c', 'agents.max_concurrent_threads_per_session=' + sub.max); if (sub.model) opts.push('-c', 'agents.default_subagent_model="' + sub.model + '"'); }
-  else if (sub.disable) opts.push('-c', 'agents.enabled=false');
+  else if (sub.disable) opts.push('-c', sub.disable);
   // 提示詞一律用 stdin 傳（"-"），避免 Windows 命令列的引號/換行問題
   const args = sid ? ['exec', 'resume', ...opts, sid, '-'] : ['exec', ...opts, '-'];
   return { cmd: getBin('codex'), args };

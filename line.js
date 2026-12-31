@@ -704,7 +704,7 @@ function create(ctx) {
         if (parsed.actions.length && !okTurn) notes.push('⚠️ 這一輪沒有正常結束，清單沒有寫入，請再說一次。');
         if (!parsed.actions.length && okTurn && todoLib.claimsWrite(plain(parsed.text))) notes.push('（提醒：這則回覆沒有產生任何寫入，清單沒有變動，請再說一次。）');
         if (notes.length && ctx.logExchange) ctx.logExchange(e.agent, '', '📋 系統寫入 Google Sheet 的結果：\n' + notes.join('\n'));
-        text = [plain(parsed.text), ...notes, ...segs.filter((x) => x.type === 'error').map((x) => '⚠️ ' + x.text)].filter(Boolean).join('\n\n') || '（沒有回覆內容）';
+        text = [plain(parsed.text), ...notes, ...segs.filter((x) => x.type === 'error').map((x) => '⚠️ ' + x.text), subagents.warning(segs)].filter(Boolean).join('\n\n') || '（沒有回覆內容）';
         opts2 = parsed.options;
       }
       // 這位成員剛提出、還沒核准的排程（例如提醒）：直接在 LINE 問你要不要

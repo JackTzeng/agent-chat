@@ -98,11 +98,12 @@ function rtkBin(force) {
 }
 // 這位成員實際會不會用 rtk：Claude、不是獨立成員、沒有限制工具（獨立成員的最小權限不受任何 hook 影響）
 const rtkWanted = (a) => !!a && a.engine === 'claude' && !!a.rtk && !a.standalone && !a.tools && !(a.allowedTools || []).length;
-function rtkSettingsFile(bin) {
+function rtkSettingsFile(bin, extraFile) {
   const fwd = (x) => String(x).replace(/\\/g, '/');
   const command = '"' + fwd(process.execPath) + '" "' + fwd(path.join(ROOT, 'rtkhook.js')) + '" "' + fwd(bin) + '"';
-  const json = JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 15 }] }] } }, null, 2);
-  const file = path.join(DATA_DIR, 'rtk-claude-settings.json');
+  const extra = extraFile ? JSON.parse(fs.readFileSync(extraFile, 'utf8')) : {}; // 🤖 子代理的禁止規則（每位成員一份）
+  const json = JSON.stringify({ ...extra, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command, timeout: 15 }] }] } }, null, 2);
+  const file = extraFile ? extraFile.replace(/\.json$/, '-rtk.json') : path.join(DATA_DIR, 'rtk-claude-settings.json');
   let cur = null; try { cur = fs.readFileSync(file, 'utf8'); } catch {}
   if (cur !== json) { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(file, json); }
   return file;
@@ -538,7 +539,7 @@ function syncAgentMds() {
     if (o.role !== undefined) a.role = o.role;
     if (o.dataSources) { if (o.dataSources.length) a.dataSources = o.dataSources; else delete a.dataSources; }
     if (o.docFolders) { if (o.docFolders.length) a.docFolders = o.docFolders; else delete a.docFolders; }
-    if (o.modules) { if (o.modules.length) a.modules = o.modules; else delete a.modules; }
+    if (o.modules) { if (o.modules.length) a.modules = o.modules; else delete a.modules; if (!mods.has(a, 'subagents')) delete a.subagents; } // 拿掉子代理模組就不留「可以動手」
     if (o.groupWords && CONFIG.line && CONFIG.line.groupAgentId === a.id) CONFIG.line.groupWords = o.groupWords;
     changed = true; console.log('📄 套用 ' + a.name + ' 的設定檔：' + path.basename(f));
   }
@@ -1029,24 +1030,26 @@ function cancelTask(taskId) {
 const sessionKey = (agent, opts) => (opts.taskId ? 't' + opts.taskId + ':' + agent.id : opts.sessionTag ? opts.sessionTag + ':' + agent.id : opts.scope ? opts.scope + ':' + agent.id : agent.id);
 
 // 🤖 子代理：這一輪開或關。准不准看 capview.subagentsFor，怎麼開看 subagents.plan
-const cliVers = new Map(); // CLI 路徑 → { at, v }（10 分鐘內不重查）
+const cliVers = new Map(); // CLI 路徑 → { at, key, v }（10 分鐘內、檔案沒換過就不重查；查不到的 30 秒後再試）
 function cliVersion(engine) {
   const bin = getBin(engine); if (!bin) return null;
-  const c = cliVers.get(bin); if (c && Date.now() - c.at < 600000) return c.v;
+  let key = ''; try { const st = fs.statSync(bin); key = st.mtimeMs + ':' + st.size; } catch {}
+  const c = cliVers.get(bin); if (c && c.key === key && Date.now() - c.at < (c.v ? 600000 : 30000)) return c.v;
   let v = null;
   try {
     const sh = IS_WIN && !/\.exe$/i.test(bin);
     const out = execFileSync(sh && /\s/.test(bin) ? '"' + bin + '"' : bin, ['--version'], { encoding: 'utf8', shell: sh, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000, env: security.safeEnvironment() });
     const m = /(\d+)\.(\d+)\.(\d+)/.exec(out); if (m) v = m.slice(1, 4).map(Number);
   } catch {}
-  cliVers.set(bin, { at: Date.now(), v });
+  cliVers.set(bin, { at: Date.now(), key, v });
   return v;
 }
-const foreignSeen = new Map(); // 成員 → 啟動後才發現的其他子代理名稱（下一輪起禁止）
-function subagentPlan(agent, opts) {
-  return subagents.plan(agent, capview.subagentsFor(agent, opts), { version: cliVersion, caps: caps.of(agent), remembered: [...(foreignSeen.get(agent.id) || [])],
-    writeFile: (a, json) => {
-      const dir = path.join(DATA_DIR, 'subagents'), file = path.join(dir, a.id + '.json'), text = JSON.stringify(json, null, 2);
+const foreignSeen = new Map(); // 成員 → { agents, skills }：啟動後才發現、事先沒掃到的其他子代理與會開子代理的 Skill
+function rememberForeign(id, kind, names) { const x = foreignSeen.get(id) || { agents: [], skills: [] }; x[kind] = [...new Set([...x[kind], ...names])]; foreignSeen.set(id, x); }
+function subagentPlan(agent, opts, giveUp) {
+  return subagents.plan(agent, capview.subagentsFor(agent, opts), { version: cliVersion, caps: caps.of(agent), remembered: foreignSeen.get(agent.id), giveUp,
+    writeFile: (a, kind, json) => {
+      const dir = path.join(DATA_DIR, 'subagents'), file = path.join(dir, a.id + '.' + kind + '.json'), text = JSON.stringify(json, null, 2);
       let cur = null; try { cur = fs.readFileSync(file, 'utf8'); } catch {}
       if (cur !== text) { fs.mkdirSync(dir, { recursive: true }); writeFileAtomic(file, text); }
       return file;
@@ -1299,6 +1302,7 @@ function startRun(agent, userText, opts = {}) {
   const roBefore = agent.engine === 'agy' && agy.access(agent) === 'read' && !opts.shift ? tasks.snapshotAll(agent) : null;
 
   // .exe 直接執行；.cmd（npm 安裝的）要透過 cmd.exe，路徑有空白時要加引號
+  const launch = () => { // 🤖 啟動後才發現擋不住的子代理時，會停掉、換參數再啟動一次（那時模型還沒開始做事）
   const needShell = IS_WIN && !/\.exe$/i.test(cmd);
   const spawnCmd = needShell && /\s/.test(cmd) ? '"' + cmd + '"' : cmd;
   // 透過 cmd.exe 執行時，含空白或特殊符號的參數（例如資料夾路徑）要加引號
@@ -1310,6 +1314,7 @@ function startRun(agent, userText, opts = {}) {
   run.cmdline = isLocal ? 'POST ' + localllm.settings(agent).baseUrl + '/chat/completions' : [cmd, ...args].map((x) => (/[\s"']/.test(x) ? JSON.stringify(x) : x)).join(' ');
 
   const emit = (e) => {
+    if (run.relaunching) return; // 正在停掉重來：這次啟動的輸出都不算
     if (e.kind === 'session') {
       const sh = state.shifts[key];
       if (sh && sh.pendingNote && !opts.shift) sh.pendingNote = false; // 新的一班已經拿到交班筆記
@@ -1331,10 +1336,18 @@ function startRun(agent, userText, opts = {}) {
       return;
     }
     if (e.kind === 'done') { run.meta = agent.engine === 'agy' ? agyMeta(e.meta, Date.now() - run.startedAt) : e.meta || ''; run.finished = true; if (e.stats) run.stats = e.stats; return; }
-    if (e.kind === 'agents') { // 🤖 只查資料時，名單裡有沒擋到的子代理（可能會改檔）→ 提醒，下一輪起禁止
-      if (!subPlan || !subPlan.on || subPlan.acts !== false) return;
+    if (e.kind === 'agents') { // 🤖 只查資料時，名單裡有沒擋到的子代理（可能會改檔）→ 停掉，擋住之後重新啟動（名單在模型開始做事之前就送出來）
+      if (!subPlan || subPlan.guard !== subagents.HELPER) return;
       const extra = e.names.filter((n) => n !== subagents.HELPER && !subPlan.foreign.includes(n));
-      if (extra.length) { foreignSeen.set(agent.id, new Set([...(foreignSeen.get(agent.id) || []), ...extra])); emit({ kind: 'tool', text: '⚠️ 這個環境還有其他子代理：' + short(extra.join('、'), 160) + '。它們不受「只查資料」限制，下一輪起會禁止' }); }
+      if (extra.length) { rememberForeign(agent.id, 'agents', extra); run.relaunch = (run.relaunch || 0) + 1; run.relaunching = true; proctree.killTree(proc); }
+      return;
+    }
+    if (e.kind === 'subrun') { // 🤖 子代理真的開始了：不是允許的那一種（例如 Skill 自己開的）→ 立刻停掉這一輪
+      if (!subPlan || !subPlan.guard || run.guardHit || (subPlan.guard === subagents.HELPER && e.type === subagents.HELPER)) return;
+      run.guardHit = true;
+      if (e.skill) rememberForeign(agent.id, 'skills', [e.skill]); else if (e.type) rememberForeign(agent.id, 'agents', [e.type]);
+      emit({ kind: 'error', text: '🤖 ' + (e.skill ? 'Skill「' + short(e.skill, 60) + '」會自己開子代理' : '有不受限制的子代理「' + short(e.type, 60) + '」開始執行') + '，' + (subPlan.on ? '不受「只查資料」限制' : '這一輪不開放子代理') + '，已停掉這一輪。之後會先擋住它，請再說一次。' });
+      proctree.killTree(proc);
       return;
     }
     if (e.kind === 'sub') {
@@ -1499,14 +1512,26 @@ function startRun(agent, userText, opts = {}) {
     pump();
   };
   // 一輪結束的處理中途出錯：記下來、顯示在對話框，一定要把這一輪收尾（否則成員會一直卡在「工作中」，排在後面的訊息也跟著卡住）
-  proc.on('close', (code) => onClose(code).catch((err) => {
+  proc.on('close', (code) => (relaunch() ? null : onClose(code).catch((err) => {
     console.error('一輪結束的處理出錯（' + agent.name + '）：', err);
     if (runs.get(agent.id) !== run) return pump();
     if (!run.outcome || run.outcome === 'ok') run.outcome = 'error';
     try { emit({ kind: 'error', text: '⚠️ 這一輪結束時系統處理出錯：' + err.message + '（成員已釋放，可以繼續使用）' }); } catch {}
     try { finish(); } catch {}
     pump();
-  }));
+  })));
+  // 🤖 換參數再啟動：第一次把發現的名稱加進禁止規則，再不行就整個關掉子代理。使用者已經停止或插話就照常收尾
+  function relaunch() {
+    if (!run.relaunching) return false;
+    run.relaunching = false;
+    if (run.stopped || run.interrupt) return false;
+    try {
+      subPlan = subagentPlan(agent, opts, run.relaunch > 1);
+      ({ cmd, args, stdinPrompt, env: cliEnv } = buildCommand(agent, sid, prompt, { subagents: subPlan }));
+      launch();
+      return true;
+    } catch (e) { emit({ kind: 'error', text: '子代理設定有問題：' + e.message }); return false; }
+  }
 
   proc.stdin.on('error', () => {});
   if (isLocal) { /* HTTP 請求已經在 localStart 送出 */ } else if (userDirect(opts) && !agent.standalone && agent.engine !== 'agy' && agent.id === process.env.AGENTCHAT_RECALL_AGENT) {
@@ -1529,6 +1554,8 @@ function startRun(agent, userText, opts = {}) {
   } else {
     proc.stdin.end(agent.engine === 'agy' ? (stdinPrompt ? agy.stdinMessage(prompt) : '') : prompt);
   }
+  };
+  launch();
 }
 
 // agy 一輪結束後：登入問題提示、被擋下的動作、唯讀成員有沒有改到檔案

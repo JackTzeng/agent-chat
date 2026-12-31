@@ -19,7 +19,9 @@ function command(agent, sid, prompt, ctx, extra = {}) {
   const deny = [...(agent.disallowedTools || []), ...(sub.deny || [])];
   if (deny.length) args.push('--disallowedTools', ...deny);
   if (sub.agentsFile) args.push('--agents', sub.agentsFile);
-  if (rtkWanted(agent)) { const rb = rtkBin(); if (rb) args.push('--settings', rtkSettingsFile(rb)); }
+  const rb = rtkWanted(agent) ? rtkBin() : null; // --settings 只能給一個檔：rtk 的 hook 和子代理的禁止規則合在一起
+  const settings = rb ? rtkSettingsFile(rb, sub.settingsFile) : sub.settingsFile;
+  if (settings) args.push('--settings', settings);
   if (sid) args.push('--resume', sid);
   return { cmd: getBin('claude'), args, ...(sub.env ? { env: sub.env } : {}) };
 }
@@ -60,11 +62,13 @@ function subOf(seen, id, emit, name, call) {
   if (!s) { s = { name: short(name || '子工作', 60), began: false, ended: false, bg: false }; subs.set(id, s); emit({ kind: 'sub', event: 'start', id, name: s.name, ...(call ? { call } : {}) }); }
   return s;
 }
+// 子代理真的開始了：通報是哪一種（server.js 檢查允不允許）
+function began(s, id, emit, type) { if (!s.began) emit({ kind: 'subrun', id, type: String(type || s.type || ''), skill: s.skill || '' }); s.began = true; }
 function parseSub(ev, emit, seen) {
   if (ev.parent_tool_use_id) {
     const alias = seen.subAlias = seen.subAlias || new Map(); // 子代理再開的子代理：算在最上層那一個
     const id = alias.get(ev.parent_tool_use_id) || ev.parent_tool_use_id, c = ev.message && ev.message.content;
-    const s = subOf(seen, id, emit, ev.task_description); s.began = true;
+    const sk = seen.skills && seen.skills.get(id), s = subOf(seen, id, emit, sk ? 'Skill ' + sk : ev.task_description); if (sk) s.skill = sk; began(s, id, emit, ev.subagent_type);
     for (const b of Array.isArray(c) ? c : []) {
       if (ev.type === 'assistant' && b.type === 'tool_use') { if (isAgentTool(b.name)) alias.set(b.id, id); emit({ kind: 'sub', event: 'step', id, text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input, sub: s.name } }); }
       if (ev.type === 'user' && b.type === 'tool_result') emit({ kind: 'toolres', id: b.tool_use_id, isError: !!b.is_error, sub: s.name,
@@ -72,9 +76,11 @@ function parseSub(ev, emit, seen) {
     }
     return true;
   }
+  const forked = ev.type === 'system' && ev.subtype === 'task_started' && ev.task_type === 'local_agent' && seen.skills && seen.skills.get(ev.tool_use_id); // Skill 開頭寫 context: fork：不經 Agent 工具就開子代理
+  if (forked) subOf(seen, ev.tool_use_id, emit, 'Skill ' + forked).skill = forked;
   const s = ev.type === 'system' && ev.tool_use_id && seen.subs && seen.subs.get(ev.tool_use_id);
   if (!s) return false;
-  if (ev.subtype === 'task_started') { s.began = true; s.bg = !!ev.is_backgrounded; }
+  if (ev.subtype === 'task_started') { began(s, ev.tool_use_id, emit, ev.subagent_type); s.bg = !!ev.is_backgrounded; }
   if (ev.subtype === 'task_notification' && !s.ended) {
     s.ended = true; const u = ev.usage || {};
     emit({ kind: 'sub', event: 'end', id: ev.tool_use_id, st: ev.status === 'completed' ? 'ok' : 'bad', text: short(ev.summary || '', 1500), secs: u.duration_ms ? Math.round(u.duration_ms / 1000) : 0, tokens: u.total_tokens || 0 });
@@ -86,14 +92,14 @@ function parseSub(ev, emit, seen) {
 function parseClaude(ev, emit, seen = {}, ctx = {}) {
   if (ev.type === 'rate_limit_event' && ev.rate_limit_info) { if (ctx.updateClaudeUsage) ctx.updateClaudeUsage(ev.rate_limit_info); return; }
   if (parseSub(ev, emit, seen)) return; // 🤖 子代理自己的步驟與結果，不算這位成員的
-  if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) { emit({ kind: 'session', id: ev.session_id }); if (Array.isArray(ev.agents)) emit({ kind: 'agents', names: ev.agents.map(String) }); }
+  if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) { if (Array.isArray(ev.agents)) emit({ kind: 'agents', names: ev.agents.map(String) }); emit({ kind: 'session', id: ev.session_id }); }
   else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
     const u = ev.message.usage;
     if (u && u.input_tokens != null) emit({ kind: 'ctx', tokens: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0) });
     for (const b of ev.message.content) {
       if (b.type === 'text' && b.text.trim()) { seen.lastText = b.text; emit({ kind: 'text', text: b.text }); }
-      else if (b.type === 'tool_use' && isAgentTool(b.name)) subOf(seen, b.id, emit, (b.input || {}).description, { id: b.id, name: b.name, input: b.input });
-      else if (b.type === 'tool_use') emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } });
+      else if (b.type === 'tool_use' && isAgentTool(b.name)) subOf(seen, b.id, emit, (b.input || {}).description, { id: b.id, name: b.name, input: b.input }).type = (b.input || {}).subagent_type;
+      else if (b.type === 'tool_use') { if (b.name === 'Skill') (seen.skills = seen.skills || new Map()).set(b.id, String((b.input || {}).skill || '?')); emit({ kind: 'tool', text: describeClaudeTool(b), call: { id: b.id, name: b.name, input: b.input } }); }
     }
   } else if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
     for (const b of ev.message.content) {

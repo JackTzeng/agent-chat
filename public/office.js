@@ -412,6 +412,7 @@
       if (ev.kind === 'segment' && c) {
         const s = ev.segment;
         if (s.type === 'tool') say(c, s.text, 7, 'talk');
+        else if (s.type === 'sub' && s.event === 'start') say(c, '🤖 派出子代理' + (s.name ? '：' + s.name : ''), 7, 'talk');
         else if (s.type === 'error') say(c, '⚠️ ' + s.text, 8, 'warn');
         else if (s.type === 'text') say(c, '💬 ' + s.text.replace(/\s+/g, ' '), 6, 'talk');
       }

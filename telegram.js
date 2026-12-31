@@ -181,10 +181,10 @@ function finalSegments(segments) {
   return i < 0 ? segments : segments.slice(i + 1);
 }
 async function sendReply(cl, chatId, agent, segments, withLabel) {
+  const sw = subagents.warning(segments); // 重寫之前沒做完的也要提醒
   segments = finalSegments(segments);
   const texts = segments.filter((s) => s.type === 'text').map((s) => s.text);
   const errors = segments.filter((s) => s.type === 'error').map((s) => '⚠️ ' + s.text);
-  const sw = subagents.warning(segments);
   let body = [...texts, ...errors, ...(sw ? [sw] : [])].join('\n\n') || '（' + agent.name + ' 這一輪沒有回覆內容）';
   if (withLabel) body = labelOf(agent) + '\n\n' + body;
   await cl.say(chatId, body);

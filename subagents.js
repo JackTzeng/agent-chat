@@ -13,7 +13,7 @@ const HELPER = 'helper'; // 傳給 Claude 的子代理名稱
 const READ_TOOLS = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'];
 const ENGINES = ['claude', 'codex'];
 const MIN = { claude: [2, 1, 281], codex: [0, 180, 0] }; // claude：--agents 收檔案路徑；codex：會回報子代理完成（0.177.3 實測不會）
-const CODEX_OFF_MIN = [0, 177, 3]; // 認得 agents.enabled=false 的版本（有測過的最舊版本；更舊的傳了可能啟動失敗）
+const CODEX_ENABLED_MIN = [0, 177, 3]; // 這版以上用 agents.enabled=false 關掉；更舊或查不到版本用 features.multi_agent=false（0.140～0.180 都實測有效）
 const verText = (v) => v.join('.');
 const older = (v, min) => { for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] < min[i]; return false; };
 
@@ -26,67 +26,87 @@ function clean(input, engine) {
 }
 const settings = (agent) => clean(agent.subagents, agent.engine);
 
-// 只查資料時，其他地方定義的子代理（專案、使用者、外掛的 agents/*.md）可能帶改檔工具：找出名稱逐一禁止
-function frontName(file) {
+// 只查資料（或整個關掉）時，要另外擋住的東西：
+//  - 專案、使用者、外掛定義的子代理（agents/*.md）：可能帶改檔工具 → Agent(名稱)
+//  - 開頭寫 context: fork 的 Skill／指令：不經過 Agent 工具就會開子代理 → Skill(名稱)
+// 規則寫進 --settings 檔（不佔命令列長度、名稱有特殊符號也可以）。漏掉的在啟動後由名單／實際開始事件補抓（server.js：停掉重來）
+const real = (f) => { try { return fs.statSync(f); } catch { return null; } }; // 跟著連結走（CLI 也會）
+const list = (dir) => { try { return fs.readdirSync(dir).slice(0, 500); } catch { return []; } };
+function front(file) {
+  let raw = ''; try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  const m = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(raw), t = m ? m[1] : '';
+  const get = (k) => { const x = new RegExp('^' + k + '[ \\t]*:[ \\t]*(?:"([^"]*)"|\'([^\']*)\'|(.*?))(?:[ \\t]+#.*)?[ \\t]*$', 'mi').exec(t); return x ? String(x[1] || x[2] || x[3] || '').trim() : ''; };
+  return { name: get('name'), fork: /^fork$/i.test(get('context')) };
+}
+// 資料夾裡的 .md：{ rel: [子資料夾…], base, file }
+function mdFiles(dir, depth = 4, rel = []) {
+  const out = [];
+  for (const n of list(dir)) {
+    const f = path.join(dir, n), st = real(f); if (!st) continue;
+    if (st.isDirectory()) { if (depth > 0) out.push(...mdFiles(f, depth - 1, [...rel, n])); } else if (/\.md$/i.test(n)) out.push({ rel, base: n.replace(/\.md$/i, ''), file: f });
+  }
+  return out;
+}
+// 安裝好的外掛（只看 installed_plugins.json；市集裡沒安裝的不算）
+function pluginDirs(home) {
   try {
-    const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(file, 'utf8'));
-    const n = m && /^name:\s*["']?(.+?)["']?\s*$/m.exec(m[1]);
-    return n ? n[1].trim() : path.basename(file, '.md');
-  } catch { return null; }
+    const j = JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'installed_plugins.json'), 'utf8'));
+    return [...new Set(Object.values(j.plugins || {}).flat().map((x) => x && x.installPath).filter((x) => typeof x === 'string'))];
+  } catch { return []; }
 }
-function mdNames(dir, depth = 4) {
-  let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  const out = [];
-  for (const e of ents.slice(0, 500)) {
-    const f = path.join(dir, e.name);
-    if (e.isDirectory()) { if (depth > 0) out.push(...mdNames(f, depth - 1)); } else if (/\.md$/i.test(e.name)) { const n = frontName(f); if (n) out.push(n); }
+function scan(agent, home = (agent.env || {}).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')) {
+  const agents = new Set(), skills = new Set();
+  const look = (root, pre) => {
+    for (const x of mdFiles(path.join(root, 'agents'))) { const f = front(x.file) || {}, n = f.name || x.base; agents.add(pre ? [pre, ...x.rel, n].join(':') : n); }
+    const add = (n) => { if (n) skills.add(pre ? pre + ':' + n : n); };
+    for (const n of list(path.join(root, 'skills'))) { const f = front(path.join(root, 'skills', n, 'SKILL.md')); if (f && f.fork) { add(n); add(f.name); } }
+    for (const x of mdFiles(path.join(root, 'commands'))) { const f = front(x.file); if (f && f.fork) { add([...x.rel, x.base].join(':')); add(x.base); add(f.name); } }
+  };
+  look(home, '');
+  for (const d of pluginDirs(home)) {
+    let name = path.basename(d); try { name = JSON.parse(fs.readFileSync(path.join(d, '.claude-plugin', 'plugin.json'), 'utf8')).name || name; } catch {}
+    look(d, name);
   }
-  return out;
-}
-function pluginNames(dir, depth = 6) {
-  let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  const out = [];
-  if (ents.some((e) => e.name === 'agents' && e.isDirectory())) {
-    let name = path.basename(dir); try { name = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), 'utf8')).name || name; } catch {}
-    out.push(...mdNames(path.join(dir, 'agents')).map((n) => name + ':' + n));
-  }
-  if (depth > 0) for (const e of ents) if (e.isDirectory() && !['node_modules', '.git', 'agents'].includes(e.name)) out.push(...pluginNames(path.join(dir, e.name), depth - 1));
-  return out;
-}
-function foreignAgents(agent, home = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')) {
-  const names = new Set([...mdNames(path.join(home, 'agents')), ...pluginNames(path.join(home, 'plugins'))]);
   for (const root of [agent.cwd, ...(agent.extraDirs || []).map((d) => d.path)].filter(Boolean)) {
-    for (let d = path.resolve(root), i = 0; i < 30; i++) {
-      for (const n of mdNames(path.join(d, '.claude', 'agents'))) names.add(n);
-      const up = path.dirname(d); if (up === d) break; d = up;
-    }
+    for (let d = path.resolve(root), i = 0; i < 30; i++) { look(path.join(d, '.claude'), ''); const up = path.dirname(d); if (up === d) break; d = up; }
   }
-  names.delete(HELPER);
-  return [...names];
+  agents.delete(HELPER);
+  return { agents: [...agents], skills: [...skills] };
 }
-const denyable = (n) => /^[\p{L}\p{N}_:. -]{1,120}$/u.test(n); // 會進命令列，奇怪的名稱不放（啟動後的名單檢查會提醒）
+const ruleable = (n) => !!n && n.length <= 200 && !/[()\r\n]/.test(n); // 寫得進權限規則 Agent(名稱)；寫不進的就整個關掉
 
 // allowed：capview 判斷的 'on'｜'off'｜''（''＝沒加模組，照 CLI 原樣）
-// ctx：{ version(engine) → [主,次,修] 或 null, writeFile(agent, json) → 路徑, caps, remembered: [名稱], foreign?(agent) }
+// ctx：{ version(engine) → [主,次,修] 或 null, writeFile(agent, 種類, json) → 路徑, caps, remembered: { agents, skills }, scan?(agent), giveUp }
+// 回傳的 guard＝這一輪只允許 helper（on）或完全不允許（off）；server.js 看到別的子代理開始就停掉
 function plan(agent, allowed, ctx) {
   if (!ENGINES.includes(agent.engine) || !allowed) return null;
   const v = ctx.version(agent.engine), min = MIN[agent.engine], cl = agent.engine === 'claude';
-  const off = (reason) => ({ off: true, reason: reason || '', deny: cl ? ['Agent', 'Task'] : [], disable: !cl && !!v && !older(v, CODEX_OFF_MIN) });
+  const seen = ctx.remembered || {};
+  const found = () => { const s = (ctx.scan || scan)(agent); return { agents: [...new Set([...s.agents, ...(seen.agents || [])])], skills: [...new Set([...s.skills, ...(seen.skills || [])])] }; };
+  const rules = (json) => (json.length ? ctx.writeFile(agent, 'settings', { permissions: { deny: json } }) : '');
+  const skillRules = (l) => l.filter(ruleable).map((n) => 'Skill(' + n + ')');
+  const off = (reason) => (cl ? { off: true, guard: 'none', reason: reason || '', deny: ['Agent', 'Task', 'Workflow', ...(ctx.giveUp ? ['Skill'] : [])], settingsFile: rules(skillRules(found().skills)) }
+    : { off: true, reason: reason || '', deny: [], disable: v && !older(v, CODEX_ENABLED_MIN) ? 'agents.enabled=false' : 'features.multi_agent=false' });
   if (allowed === 'off') return off();
-  if (v && older(v, min)) return off((cl ? 'Claude Code' : 'Codex') + ' 版本 ' + verText(v) + ' 太舊，子代理模組需要 ' + verText(min) + ' 以上，這一輪沒有開放子代理');
+  if (!v) return off('查不到 ' + (cl ? 'Claude Code' : 'Codex') + ' 的版本，這一輪沒有開放子代理（可以到「🧰 CLI 狀態」確認）');
+  if (older(v, min)) return off((cl ? 'Claude Code' : 'Codex') + ' 版本 ' + verText(v) + ' 太舊，子代理模組需要 ' + verText(min) + ' 以上，這一輪沒有開放子代理');
   const s = settings(agent);
   if (!cl) return { on: true, ...s, acts: null };
   if ((agent.disallowedTools || []).some((r) => /^(Agent|Task)$/.test(r))) return off('這位成員的「禁止的規則」擋掉了 Agent 工具，這一輪沒有開放子代理');
+  if (ctx.giveUp) return off('這個環境有擋不住的其他子代理或 Skill，這一輪沒有開放子代理');
   const acts = s.acts && !!(ctx.caps && ctx.caps.acts);
   const own = agent.tools ? String(agent.tools).split(',').filter(Boolean) : null;
   const tools = READ_TOOLS.filter((t) => !own || own.includes(t)); // 不能比成員自己多
   if (!acts && !tools.length) return off('這位成員的「可用工具」沒有讀檔或搜尋的工具，子代理沒有事能做，這一輪沒有開放');
+  const other = acts ? { agents: [], skills: [] } : found();
+  const odd = other.agents.filter((n) => !ruleable(n));
+  if (odd.length) return off('有名稱特殊、擋不住的子代理（' + odd[0].slice(0, 40) + '），「只查資料」沒辦法保證，這一輪沒有開放子代理');
   const def = { description: acts ? '臨時幫手：處理一件可以獨立完成的子工作' : '臨時幫手：讀檔、搜尋、查網頁、審查（不能改檔、不能執行指令）',
     prompt: '你是臨時幫手，只做交給你的這一件事。用繁體中文回報結論與根據（檔案:行號）；沒做到、不確定的地方要明說。' + (acts ? '只改交給你的檔案。' : ''),
     ...(acts ? {} : { tools }), ...(s.model ? { model: s.model } : {}) };
-  const foreign = acts ? [] : [...new Set([...(ctx.foreign || foreignAgents)(agent), ...(ctx.remembered || [])])].filter(denyable);
-  return { on: true, max: s.max, model: s.model, acts, foreign, deny: foreign.map((n) => 'Agent(' + n + ')'), addTool: own && !own.includes('Agent') ? 'Agent' : '',
-    agentsFile: ctx.writeFile(agent, { [HELPER]: def }),
+  return { on: true, max: s.max, model: s.model, acts, guard: acts ? '' : HELPER, foreign: other.agents, deny: ['Workflow'], addTool: own && !own.includes('Agent') ? 'Agent' : '',
+    settingsFile: rules([...other.agents.map((n) => 'Agent(' + n + ')'), ...skillRules(other.skills)]),
+    agentsFile: ctx.writeFile(agent, 'agents', { [HELPER]: def }),
     env: { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', // 等子代理做完再結束（背景的最多只等 10 分鐘就丟掉）
       CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(s.max), CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } };
 }
@@ -134,4 +154,4 @@ function warning(segments) {
 
 const codexReports = (v) => !!v && !older(v, MIN.codex);
 
-module.exports = { codexReports, DEFAULTS, HELPER, READ_TOOLS, MIN, clean, settings, plan, promptHint, foreignAgents, tally, closeOpen, warning };
+module.exports = { codexReports, DEFAULTS, HELPER, READ_TOOLS, MIN, clean, settings, plan, promptHint, scan, tally, closeOpen, warning };
